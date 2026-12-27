@@ -48,6 +48,10 @@ pub const Affine = struct {
             .z = .{ sy * cr + cy * sp * sr, sy * sr - cy * sp * cr, cy * cp },
         };
     }
+    /// First `b`, then `a`.
+    pub fn after(a: Affine, b: Affine) Affine {
+        return .{ .x = a.rotate(b.x), .y = a.rotate(b.y), .z = a.rotate(b.z), .t = a.apply(b.t) };
+    }
     /// The same rotation, moving `from` to `to`.
     pub fn carrying(a: Affine, from: Vec, to: Vec) Affine {
         var out = a;

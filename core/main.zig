@@ -156,6 +156,7 @@ const Avatar = struct {
             4 => std.mem.sliceAsBytes(&self.draws),
             5 => std.mem.sliceAsBytes(self.strands),
             6 => std.mem.asBytes(&self.input),
+            7 => std.mem.asBytes(&self.rig.guide),
             else => &.{},
         };
     }
@@ -212,7 +213,7 @@ test "init is the only allocation, buffers never move, and freeze restores the r
     for ([_]u32{ 2, 3 }) |kind| try std.testing.expect(std.mem.isAligned(@intFromPtr(self.buffer(kind).ptr), page));
 
     const allocations = counting.allocations;
-    var before: [7][]u8 = undefined;
+    var before: [8][]u8 = undefined;
     for (&before, 0..) |*b, kind| b.* = self.buffer(@intCast(kind));
     self.input.freeze = 1;
     self.update(1.0 / 60.0);

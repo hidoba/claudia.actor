@@ -29,6 +29,10 @@ Pointers and lengths never change after init. Kinds:
 [0] viewport width px, [1] height px, [2] orbit yaw rad, [3] orbit pitch rad, [4] zoom (1 = reference framing), [5] [6] look target x y
 in -1..1, [7] look target active, [8] camera (0 = orbit, 1..5 = exact reference view), [9] freeze (1 = rest pose, no animation; 2 = the same with channel weights from [16..]),
 [10] audio sample count this update, [11] mood (0 none, 1 smile, 2 grin, 3 surprise, 4 sad, 5 angry, 6 kiss, 7 wink, 8 nod, 9 shake), [16..] up to 4096 mono samples at 16 kHz.
+7 face guide, f32 array written by the host, for a face made elsewhere, such as by a speech model or a face tracker: [0] its share (0 = he moves
+by himself, 1 = the mouth and the nods of speech are the guide's), [1..3] turn of the head in rad, on top of his own (toward the viewer's right,
+down, counter-clockwise), [4..22] channel weights in the order of types.Channel. Those of the mouth replace his own, the others add to them.
+[23..25] turn of the upper body, which carries the head along (rad, as for the head), [26..28] how far it moves (mm: to the viewer's right, up, forward).
 Recorded or generated speech: hand the samples over 60 to 80 ms before they are played, so the lips close in time for m, b and p.
 Geometry modules expose `pub fn build(gpa: std.mem.Allocator) ![]types.Part`. Indices are local to the part; the core offsets them.
 

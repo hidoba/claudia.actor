@@ -28,6 +28,21 @@ pub const Channel = enum {
     jaw_open, lips_pucker, lips_wide, lips_press, upper_lip_up, lower_lip_down, lower_lip_in,
 };
 
+/// A face made elsewhere, for example by a speech model or a face tracker, which the host writes for each update.
+pub const Guide = extern struct {
+    /// 0: he moves by himself. 1: the mouth and the nods of speech are the guide's. In between they blend.
+    share: f32 = 0,
+    /// Turn of the head in radians, on top of his own: toward the viewer's right, down, and tilted counter-clockwise as the viewer sees it.
+    yaw: f32 = 0,
+    pitch: f32 = 0,
+    roll: f32 = 0,
+    /// In the order of Channel. Those of the mouth replace his own, the others add to them.
+    weights: [@typeInfo(Channel).@"enum".field_names.len]f32 = @splat(0),
+    /// Turn of the upper body, which carries the head along: yaw, pitch and roll in radians as above, and how far it moves, in mm.
+    chest: [3]f32 = @splat(0),
+    travel: [3]f32 = @splat(0),
+};
+
 /// Offsets in mm for one channel, covering vertices first .. first + delta.len of its part.
 pub const Morph = struct { channel: Channel, first: u32, delta: []const [3]f32 };
 
