@@ -39,6 +39,9 @@ Every push to `main` publishes the page with GitHub Pages.
 The core changes the shape on the CPU once per frame. The shaders then add shadows, light that spreads through the skin, and film-like
 color. The textures were made by comparing the render with the pictures and correcting the skin and clothes until both came close.
 
+Another program can move his face as well: the core takes channel weights and turns of the head and the upper body from outside, and `web/lipsync.js` makes them
+from ARKit blend shapes.
+
 `ENGINE.md` describes the interfaces between the parts and the texture layout.
 
 ## Sources
