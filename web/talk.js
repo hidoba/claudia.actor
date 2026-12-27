@@ -16,7 +16,7 @@ section.insertAdjacentHTML('beforeend', `
   <small role="status"></small>
   <div class="line"><input aria-label="Message" placeholder="Say something" maxlength="2000" autocomplete="off" enterkeyhint="send"><button>Send</button></div>
   <div class="line"><button type="button" aria-pressed="false">Talk</button><button type="button">Stop</button></div>
-  <div class="line"><button type="button" aria-pressed="false" title="callable-lipsync, a speech model for the face. He answers a quarter of a second later.">Finer lips and nods (18 MB)</button></div>
+  <div class="line"><button type="button" aria-pressed="false" title="callable-lipsync, a speech model for the face. He answers a third of a second later.">Finer lips and nods (18 MB)</button></div>
 </form>
 <form id="model">
   <button class="wide"></button>

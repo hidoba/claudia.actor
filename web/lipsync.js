@@ -5,7 +5,7 @@
 import { guide } from './avatar.js';
 
 const CHEST = 23; // in the guide, after the channels
-const LIBRARY = 'https://cdn.jsdelivr.net/npm/callable-lipsync@0.8.0/js/web.js';
+const LIBRARY = 'https://cdn.jsdelivr.net/npm/callable-lipsync@0.9.0/js/web.js';
 
 // In the order of types.Channel. "l" is the viewer's left, which is his right.
 const [, , SQUINT_L, SQUINT_R, BROW_UP_L, BROW_UP_R, BROW_DOWN, SMILE_L, SMILE_R, FROWN, CHEEK_RAISE, NOSE_WRINKLE,
