@@ -1,5 +1,11 @@
 // Copyright (C) 2026 David Dalcu and contributors. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
-// His face from ARKit blend shapes, whatever they come from: a face tracker, a recording, a speech model.
+// Optional: his face from a speech model instead of core/voice.zig. callable-lipsync (Apache-2.0, https://github.com/callabledev/callable-lipsync)
+// hears the sound a moment before the user does and says what the lips, the brows and the head do. It comes from a CDN, and only when
+// createLipsync is called. The first half of this file knows nothing about it: any source of ARKit blend shapes can drive him.
+import { guide } from './avatar.js';
+
+const CHEST = 23; // in the guide, after the channels
+const LIBRARY = 'https://cdn.jsdelivr.net/npm/callable-lipsync@0.7.0/js/web.js';
 
 // In the order of types.Channel. "l" is the viewer's left, which is his right.
 const [, , SQUINT_L, SQUINT_R, BROW_UP_L, BROW_UP_R, BROW_DOWN, SMILE_L, SMILE_R, FROWN, CHEEK_RAISE, NOSE_WRINKLE,
@@ -87,5 +93,33 @@ export function fromArkit(names) {
     for (const brow of [BROW_UP_L, BROW_UP_R]) out[brow] = HIGHEST * Math.tanh(out[brow] / HIGHEST);
     for (let i = 0; i < out.length; i++) out[i] = Math.min(1, out[i]);
     return out;
+  };
+}
+
+// The sound goes into `input` and comes out of `output` `delay` seconds later, when his face is ready for it. show() is called before
+// each frame. While it has nothing to say, or after stop(), the lips follow core/voice.zig again. hush() keeps him still until all that
+// has gone in so far would have come out, for speech that is cut off.
+export async function createLipsync(audio, options) {
+  const { LipSyncNode } = await import(LIBRARY);
+  const node = await LipSyncNode.create(audio, options);
+  let convert, quiet = 0;
+  const show = () => {
+    const weights = node.running && audio.currentTime >= quiet && node.weights(), pose = weights && node.frame();
+    guide[0] = pose ? 1 : 0;
+    if (!pose) return;
+    convert ??= fromArkit(node.names);
+    // Rotation vectors of neck and chest, about x, y and z: small enough to stand for pitch, yaw and roll. Then the travel, from meters.
+    for (const [to, from] of [[1, 106], [CHEST, 100]]) [guide[to + 1], guide[to], guide[to + 2]] = pose.subarray(from, from + 3);
+    for (let i = 0; i < 3; i++) guide[CHEST + 3 + i] = 1000 * pose[115 + i];
+    guide.set(convert(weights), 4);
+  };
+  return {
+    node, show, input: node.input, output: node.output,
+    get delay() { return node.delay; },
+    hush() { quiet = audio.currentTime + node.delay; },
+    stop() {
+      node.dispose();
+      guide[0] = 0;
+    },
   };
 }

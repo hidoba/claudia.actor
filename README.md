@@ -40,7 +40,7 @@ The core changes the shape on the CPU once per frame. The shaders then add shado
 color. The textures were made by comparing the render with the pictures and correcting the skin and clothes until both came close.
 
 Another program can move his face as well: the core takes channel weights and turns of the head and the upper body from outside, and `web/lipsync.js` makes them
-from ARKit blend shapes.
+from ARKit blend shapes. The button "Finer lips and nods" uses that for [callable-lipsync](https://github.com/callabledev/callable-lipsync), a small speech model for the face.
 
 `ENGINE.md` describes the interfaces between the parts and the texture layout.
 
@@ -48,6 +48,7 @@ from ARKit blend shapes.
 
 - **Lip movement:** the weights in `core/voice.bin` were trained on the CMU ARCTIC speech recordings. Their license is in `core/voice.bin.license`.
 - **Shapes:** made from the pictures with the help of Pixal3D scans, generated on MLX-Serve.
+- **Finer lips and nods:** callable-lipsync is not part of this project. The page downloads it from jsDelivr on request, under the Apache License 2.0.
 - **Language model:** not part of this project. The page downloads it from Hugging Face on request, under the LFM Open License.
 
 ## Built with

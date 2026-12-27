@@ -1,8 +1,9 @@
 // Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
 // Conversation: a language model in the browser answers what the user types or says, aloud, and the avatar's lips follow. This file
 // fills the panel's last section. The model and its program load only after a click: llm.js runs them, and ear.js decides when the user speaks.
-import { conversation, hear, input, stopMicrophone } from './avatar.js';
+import { beforeFrame, conversation, hear, input, stopMicrophone } from './avatar.js';
 import { createEar, createEchoTest } from './ear.js';
+import { createLipsync } from './lipsync.js';
 
 const RATE = 24000; // of the model's voice
 const LEAD = 0.07; // seconds the lips get the sound before it is heard, so that they close in time for m, b, p
@@ -15,6 +16,7 @@ section.insertAdjacentHTML('beforeend', `
   <small role="status"></small>
   <div class="line"><input aria-label="Message" placeholder="Say something" maxlength="2000" autocomplete="off" enterkeyhint="send"><button>Send</button></div>
   <div class="line"><button type="button" aria-pressed="false">Talk</button><button type="button">Stop</button></div>
+  <div class="line"><button type="button" aria-pressed="false" title="callable-lipsync, a speech model for the face. He answers a quarter of a second later.">Finer lips and nods (18 MB)</button></div>
 </form>
 <form id="model">
   <button class="wide"></button>
@@ -22,12 +24,14 @@ section.insertAdjacentHTML('beforeend', `
   <small><span role="status"></span> From Hugging Face, stays in this browser. What you say never leaves this device.
     <a href="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/blob/main/LICENSE" target="_blank" rel="noreferrer">LFM Open License</a></small>
 </form>`);
-const chat = section.querySelector('#chat'), [log, status] = chat.children, [, talk, halt] = chat.querySelectorAll('button');
+const chat = section.querySelector('#chat'), [log, status] = chat.children, [, talk, halt, finer] = chat.querySelectorAll('button');
 const line = chat.querySelector('input');
 const model = section.querySelector('#model'), [start, progress, terms] = model.children, note = terms.firstChild;
 
 let audio, voice; // the first node his voice goes through
 let toEars, toLips, lag; // delays that keep the two LEAD apart, and the seconds from the start of a piece until it is heard
+let ears; // the last node before the speakers
+let lipsync; // while the user wants it: moves his face instead of core/voice.zig, and holds the sound back until it can
 let worker, opening = false, loaded = false;
 let stored = false; // whether the browser has the model already
 let microphone; // while it is open: { stream, context }
@@ -97,7 +101,8 @@ async function openSound() {
   toEars = new DelayNode(audio);
   voice.connect(toLips).connect(new BiquadFilterNode(audio, { frequency: 7000 })) // mic.js resamples to 16 kHz, which has no room for more than 8
     .connect(lips).connect(audio.destination); // silent, but keeps the node running
-  voice.connect(toEars).connect(audio.destination);
+  ears = new GainNode(audio);
+  voice.connect(toEars).connect(ears).connect(audio.destination);
 }
 model.onsubmit = async event => {
   event.preventDefault();
@@ -153,9 +158,10 @@ function ask(text) {
   stopMicrophone?.(); // the one for the lips
   audio.resume();
   const latency = audio.outputLatency || 0; // of the speakers, long for wireless ones, and known only while sound runs
+  const held = lipsync ? lipsync.delay : 0; // it allows for the latency by itself
   toEars.delayTime.value = Math.max(0, LEAD - latency);
-  toLips.delayTime.value = Math.max(0, latency - LEAD);
-  lag = Math.max(LEAD, latency);
+  toLips.delayTime.value = Math.max(0, held + latency - LEAD);
+  lag = lipsync ? held + latency : Math.max(LEAD, latency);
   said = [];
   thinking = true;
   send('answer', { id: ++id, text });
@@ -203,11 +209,45 @@ function stop() {
     source.stop();
   }
   playing.clear();
+  if (lipsync) { // what it still holds back must not be heard
+    lipsync.hush();
+    ears.gain.cancelScheduledValues(now);
+    ears.gain.setValueAtTime(0, now);
+    ears.gain.setValueAtTime(1, now + lipsync.delay);
+  }
   playAt = 0;
   thinking = waiting = false;
 }
 halt.onclick = () => {
   stop();
+  show();
+};
+finer.onclick = async () => {
+  stop();
+  if (lipsync) {
+    beforeFrame.delete(lipsync.show);
+    voice.disconnect(lipsync.input);
+    lipsync.stop();
+    lipsync = undefined;
+    voice.connect(toEars);
+  } else {
+    finer.disabled = true;
+    problem = '';
+    try {
+      const made = await createLipsync(audio, { onprogress({ bytes, total }) { finer.textContent = `Loading ${Math.floor(bytes / total * 100)}%`; } });
+      stop(); // he may have begun to speak meanwhile
+      lipsync = made;
+      voice.disconnect(toEars);
+      voice.connect(lipsync.input);
+      lipsync.output.connect(ears);
+      beforeFrame.add(lipsync.show);
+    } catch (error) {
+      problem = `No finer lips: ${error.message}`;
+    }
+    finer.textContent = 'Finer lips and nods';
+    finer.disabled = false;
+  }
+  finer.setAttribute('aria-pressed', !!lipsync);
   show();
 };
 chat.onsubmit = event => {

@@ -25,3 +25,4 @@ Work by others, under its own license
   core/voice.bin.license.
 - web/mote is Mote, Copyright (c) 2026 David Dalcu, under the MIT License. Its LICENSE and NOTICE are in that folder.
 - The language model is not part of super-real. The page downloads it from Hugging Face on request, under the LFM Open License.
+- callable-lipsync is not part of super-real. The page downloads it from jsDelivr on request, under the Apache License 2.0.
