@@ -18,7 +18,7 @@ fn cotton(in: Cloth) -> SceneOut {
   let thread = (in.weave.x + .28*sin(.08*in.weave.y)) * 2.65;
   let relief = sin(thread) * (1.-smoothstep(1.6,3.8,fwidth(thread))) * (1.-.85*edge);
   let hem = mix(1.,1.+.037*sin(3.2*in.weave.y+2.*abs(in.weave.x)),edge);
-  let color = hem * mix(vec3f(.616,.692,.791),vec3f(.75,.79,.855),edge) * (1.+.055*relief);
+  let color = hem * mix(vec3f(.616,.747,.912),vec3f(.75,.81,.875),edge) * (1.+.095*relief);
   let key = sun_shadow(in.pos,ng) * saturate(.28+.72*dot(ng,frame.sun_dir.xyz));
   let light = ambient(ng) + key * frame.sun_color.rgb;
   return SceneOut(vec4f(color*light,1.),vec4f(0.));

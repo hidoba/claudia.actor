@@ -238,10 +238,51 @@ def cloth(w, name):
     return points, faces
 
 
-def groom(w, skin, n):
+def peach_fuzz(w, skin, n, faces):
+    # Keep Claudia's cheek, chin and jaw groom. The same file also covers
+    # the shoulders, which are outside the animated part of this mesh.
+    with (w / "VellusFace.bin").open("rb") as f:
+        count, length = np.fromfile(f, "<i4", 2)
+        p = head(np.fromfile(f, "<f4", count * length * 3).reshape(-1, 3) * 10)
+        p = p.reshape(count, length, 3)
+        r = np.fromfile(f, "<f4").reshape(count, length) * 5  # cm diameter to mm radius
+    keep = p[:, 0, 1] > -110
+    j = np.rint(np.linspace(0, length - 1, 6)).astype(int)
+    original, radii = p[keep][:, j], r[keep][:, j]
+
+    # Shorter, sparser hairs over the upper cheek and bridge. Sample
+    # uniformly by area in the neutral mesh, avoiding eyelids and nostrils.
+    a, b, c = skin[faces].transpose(1, 0, 2)
+    x, y, z = ((a + b + c) / 3).T
+    cheek = smooth(12, 24, abs(x)) * smooth(50, 32, abs(x))
+    cheek *= smooth(-54, -37, y) * smooth(-12, -22, y)
+    nose = smooth(11, 6, abs(x)) * smooth(-38, -31, y) * smooth(5, -8, y)
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1) * 0.5
+    weights = area * (0.63 * cheek + 0.46 * nose) * smooth(-24, -4, z)
+    rng = np.random.default_rng(413)
+    count = round(weights.sum())
+    triangles = faces[rng.choice(len(faces), count, p=weights / weights.sum())]
+    bary = rng.dirichlet([1, 1, 1], count)
+    root = np.einsum("ni,nij->nj", bary, skin[triangles])
+    up = unit(np.einsum("ni,nij->nj", bary, n[triangles]))
+    flow = rng.normal(0, 0.43, root.shape) + [0, -1, -0.18]
+    flow[:, 0] += 0.34 * np.sign(root[:, 0])
+    flow = unit(flow - up * (up * flow).sum(1, keepdims=True))
+    t = np.linspace(0, 1, 6)[None, :, None]
+    size = rng.uniform(0.35, 0.92, (count, 1, 1))
+    rise = size * rng.uniform(0.35, 0.77, (count, 1, 1)) * t * (1.15 - 0.38 * t)
+    extra = root[:, None] + up[:, None] * (rise - 0.02) + flow[:, None] * size * t * (0.5 + 0.42 * t)
+    width = rng.uniform(0.010, 0.016, (count, 1)) * (1 - 0.88 * t[0, :, 0] ** 1.8)
+    print("Vellus curves", len(original), "studio and", count, "short")
+    return np.concatenate([original, extra]), np.concatenate([radii, width])
+
+
+def groom(w, skin, n, faces):
     tree = cKDTree(skin)
     rows = []
-    for name, kind in [("Brows167C", 1), ("Sweep164", 2)]:
+    def curves(name, kind):
+        if kind == 0:
+            return peach_fuzz(w, skin, n, faces)
         with (w / (name + ".bin")).open("rb") as f:
             count, length = np.fromfile(f, "<i4", 2)
             v = head(
@@ -250,6 +291,11 @@ def groom(w, skin, n):
             radius = np.fromfile(f, "<f4").reshape(count, length) * (
                 4.2 if kind == 1 else 3.65
             )
+        return v, radius
+
+    for name, kind in [("VellusFace", 0), ("Brows167C", 1), ("Sweep164", 2)]:
+        v, radius = curves(name, kind)
+        count, length = radius.shape
         # The local x basis must be tangent and must not cross the lid seam.
         d, idx = tree.query(v[:, 0], k=14)
         root = idx[:, 0]
@@ -293,7 +339,7 @@ def geometry(w, source, runtime):
             ao = 0.45 + 0.55 * visibility(p, n, t)
             aux = 16 - 13 * smooth(50, 66, abs(p[:, 0])) * smooth(-55, -35, p[:, 1])
             weight = smooth(-184, -95, p[:, 1] + 0.28 * (p[:, 2] + 55))
-            strands = groom(w, p, n)
+            strands = groom(w, p, n, t)
         if material == 2:
             aux[:] = slots[0]
         shapes = {} if material == 1 else {key: d[idx] for key, d in rig.items()}
@@ -355,7 +401,7 @@ def geometry(w, source, runtime):
         file.writelines(strands)
 
 
-def textures(w):
+def textures(w, micro):
     OUT.mkdir(exist_ok=True)
 
     def rgb(name, size):
@@ -392,19 +438,36 @@ def textures(w):
     rose = skin * [0.92, 0.65, 0.67] + [0.015, 0.057, 0.073]
     skin += (rose - skin) * mask[:, :, None]
     save("skin-albedo", encode(skin), 96)
+    # UE normal maps point along +v in green. Super Real uses -v.
     normal = rgb("studio165/OralNormal165", 1024)
     for i, channel in enumerate("xy"):
-        save("skin-detail-" + channel, 0.502 + 0.74 * (normal[:, :, i] - 0.5), 96)
+        save("skin-detail-" + channel, 128/255 + (1 - 2*i) * (normal[:, :, i] - 0.5), 98)
     wet = rgb("cycles171/T_Vermilion", 1024)[:, :, 0]
-    save("skin-detail-z", 0.409 - 0.108 * np.clip(wet * 2, 0, 1))
-    # Preserve the high frequency cavity variation, not the broad pigmentation.
+    # The cavity red plane marks recesses and green marks ridges.
     cavity = rgb("cycles171/T_Face_Editable_Cavity_8", 1024)[:, :, 0]
     from scipy.ndimage import gaussian_filter
 
-    save(
-        "skin-detail-w",
-        np.clip(1 + 0.36 * (cavity - gaussian_filter(cavity, 4)), 0.84, 1),
-    )
+    pits = cavity - gaussian_filter(cavity, 4)
+    save("skin-detail-z", 0.395 - 0.096 * np.clip(wet * 2, 0, 1) + 0.11 * pits)
+    save("skin-detail-w", 1 - 0.39 * np.maximum(pits, 0), 96)
+
+    # Independent tile at original resolution. Keep XY, recess and ridge
+    # data linear through browser decoding, mip generation and filtering.
+    def tile(asset):
+        matches = [p for p in micro.glob(asset + "*.png") if p.stem == asset or p.stem.startswith(asset + "_")]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one {asset} texture in {micro}")
+        with Image.open(matches[0]) as im:
+            assert im.size == (1024, 1024)
+            return np.asarray(im.convert("RGB"), np.float32) / 255
+
+    slopes = tile("T_SkinMicro3_N")
+    relief = tile("T_skinMicro3_CAV")
+    for i, channel in enumerate("xy"):
+        plane = slopes[:, :, i]
+        save("skin-micro-" + channel, 128/255 + (1 - 2*i) * (plane - plane.mean()), 96)
+    save("skin-micro-z", relief[:, :, 0])
+    save("skin-micro-w", relief[:, :, 1])
     save("enamel", rgb("cycles171/T_EnamelStudio169", 1024))
     # Super Real's refractive eyes expect a 2x2 atlas. Preserve the studio
     # blue tint and the scleral veins, with a soft dark limbus.
@@ -433,6 +496,7 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--runtime", type=Path, required=True)
+    parser.add_argument("--micro", type=Path, required=True)
     args = parser.parse_args()
     geometry(args.work, args.base, args.runtime)
-    textures(args.work)
+    textures(args.work, args.micro)

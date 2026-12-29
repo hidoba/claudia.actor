@@ -5,6 +5,9 @@ import { input, turnTo, view } from './avatar.js';
 const MOOD = 11; // index into the input
 const MOODS = [['Smile', 1], ['Grin', 2], ['Surprised', 3], ['Sad', 4], ['Angry', 5], ['Kiss', 6], ['Wink', 7, 700], ['Nod', 8, 1400], ['Shake', 9, 1400]];
 const VIEWS = [['Front', 0], ['Left', -90], ['Right', 90], ['Back', 180], ['Close-up', 0, 2], ['Turn', NaN]];
+if (document.documentElement.dataset.portrait === 'claudia') {
+  VIEWS.push(['Cheek L', -31, 2.85], ['Skin', 0, 3.55], ['Cheek R', 31, 2.85]);
+}
 const TURN = 0.6; // radians per second
 
 const panel = document.querySelector('#panel'), moods = document.querySelector('#moods'), views = document.querySelector('#views');

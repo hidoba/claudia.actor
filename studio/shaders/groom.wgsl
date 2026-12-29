@@ -64,8 +64,8 @@ struct StrandOut {
   let ambientLobe = 9. * (dot(t, eye) + .24 + (seed - .5) * .11);
   let fill = exp(-ambientLobe * ambientLobe) * (.11 + .44 * seed);
   let tint = exp(-secondary * secondary);
-  let dye = select(vec3f(.012, .015, .011), vec3f(.366, .061, .025), copper);
-  let sheen = select(vec3f(.073, .086, .103), vec3f(1.23, .62, .31), copper);
+  let dye = select(vec3f(.0145, .017, .011), vec3f(.366, .061, .025), copper);
+  let sheen = select(vec3f(.030, .037, .041), vec3f(1.23, .62, .31), copper);
   let gloss = select(.86 + .76 * smoothstep(25., 75., rest.y), .10 + .9 * smoothstep(14., 39., rest.y), copper);
   let col = dye * (.75 + seed * .51 + tint * .6) + sheen * (gloss * glint + select(fill, 0., copper));
   let r = radius * frame.params.y;

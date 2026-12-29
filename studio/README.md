@@ -11,7 +11,7 @@ zig build -Dhair install test
 python3 -m http.server 8077 --bind 127.0.0.1 --directory zig-out/claudia-hair
 ```
 
-Open [Claudia with hair](http://127.0.0.1:8077/). **Controls → Hair** switches between Full (24,576 curves), Light (12,288 curves), and Off. **Turn** orbits the camera. **Shake** and **Nod** move the head and the hair tips.
+Open [Claudia with hair](http://127.0.0.1:8077/). **Controls → Hair** switches between Full (24,576 curves), Light (12,288 curves), and Off. **Turn** orbits the camera. **Shake** and **Nod** move the head and the hair tips. Use **Skin** for a 3.55× close-up or **Cheek L** and **Cheek R** for angled views. **Front** resets the camera.
 
 To leave scalp hair and the clip out of the download, use the smaller build.
 
@@ -29,19 +29,24 @@ The public source branch excludes the generated `core/claudia.bin`, `studio/text
 To regenerate the pack, use the Claudia export workstation with NumPy, SciPy, Numba, Pillow with AVIF support and its local native face evaluator. The packer reads the assembled character and studio snapshot once. The browser does not need a native plugin, Unreal, or a model server.
 
 ```sh
-python3 studio/pack.py --work "$CLAUDIA/work" --base "$NEUTRAL_EXPORT" --runtime "$ASSEMBLED_SO"
+python3 studio/pack.py --work "$CLAUDIA/work" --base "$NEUTRAL_EXPORT" --runtime "$ASSEMBLED_SO" --micro "$SKIN_TEXTURES"
 python3 studio/pack_groom.py --work "$CLAUDIA/work"
 ```
 
 - `--base` holds the matching neutral LOD0 `Face.json` and `Body.json` in world metres.
 - `--runtime` is the trusted local face evaluator with initialize, load_skin, meta, raw, and evaluate_skin entry points.
-- `--work` holds the gs175 rig package and blink exports, the studio165 and studio167 textures, the assembled170 torso transform, the cycles171 UV, material and garment exports, and the Brows167C and Sweep164 curves. The packer only reads these files.
+- `--work` holds the gs175 rig package and blink exports, the studio165 and studio167 textures, the assembled170 torso transform, the cycles171 UV, material and garment exports, and the Brows167C, Sweep164 and VellusFace curves. The packer only reads these files.
+- `--micro` contains the MetaHuman skin tiles `T_SkinMicro3_N.png` and `T_skinMicro3_CAV.png` exported at the native 1024 × 1024 resolution. An underscore and export hash before the extension are also accepted.
 
 The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 54 named facial channels as sparse offsets. The live guide and audio controls operate on that linear blend. Nonlinear corrective shapes from combined MetaHuman expressions can look different. Studio lighting uses a directional key, spherical harmonic fill, corneal reflections and a shadowed wall. It approximates the original area lights.
 
 The WebAssembly test checks the draw ranges, finite vertex and strand data, independent blinks, jaw opening, live head motion and restoration of the rest pose. No camera or microphone access is needed for these checks.
 
 ## Hair rendering
+
+Both builds retain the 2048 × 2048 studio base color and the 1024 × 1024 face normal. The shader adds high-frequency relief using the tiled micro normal, cavity and ridge channels and a UV-anchored pore profile. Its gradient affects both lobes of the skin reflection. This is shading detail, so pores do not displace the mesh silhouette. The studio skin pass reuses the texture binding left free by the procedural shirt.
+
+Short, tapered facial hairs use the existing rigid skin-edge binding. The packer combines the original face groom down to the chin with a repeatable area-weighted sample of shorter cheek and nose hairs. The browser applies strand coverage to the scattered skin light after diffusion to keep the fine edges sharp. Turning off scalp hair leaves this layer visible.
 
 The optional groom packer reads `Claudia.bin` from the studio working directory and the neutral `Star.json` and `Pin.json` from `gs175/meshes/neutral`. It selects a repeatable subset of the 98,760 curves, keeping extra detail in the copper streak and bangs. It builds an inset surface from fibre density at the back and sides to prevent gaps at lower strand counts.
 

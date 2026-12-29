@@ -16,7 +16,17 @@ assert.equal(buffer(2).length, 4 * count);
 assert.ok(indices.every(i => i < count));
 assert.equal(indices.length % 3, 0);
 assert.ok(strands.length > 0);
-for (let i = 3; i < strands.length; i += 32) assert.ok([1, 2].includes(strands[i]), 'only brows and lashes');
+const hairCounts = [0, 0, 0];
+for (let i = 3; i < strands.length; i += 32) {
+  const kind = strands[i];
+  assert.ok([0, 1, 2].includes(kind));
+  hairCounts[kind]++;
+  if (kind === 0) {
+    const root = strands[i + 8], tip = strands[i + 28];
+    assert.ok(root >= 9 && root < 22 && tip < root, 'fine tapered vellus radius in micrometres');
+  }
+}
+assert.ok(hairCounts.every(n => n > 0), 'vellus, brows and lashes');
 let total = 0;
 for (let i = 0; i < draws.length; i += 4) {
   assert.equal(draws[i+1], total);
@@ -32,6 +42,7 @@ function step() {
 input[9] = 1;
 step();
 const rest = vertices.slice();
+const restHairs = strands.slice();
 const fixed = pose.slice();
 input[2] = .7;
 step();
@@ -56,6 +67,12 @@ for (const [channel, sign] of [[12, 1], [13, -1]]) {
 }
 force(24);
 assert.ok(buffer(0).at(-1) > 10, 'open jaw');
+let jawHairs = 0;
+for (let i = 0; i < strands.length; i += 32) {
+  if (strands[i+3] !== 0) continue;
+  if (Math.abs(strands[i+9] - restHairs[i+9]) > 2) jawHairs++;
+}
+assert.ok(jawHairs > 100, 'vellus follows moving jaw');
 input[9] = 0;
 guide[0] = 1;
 guide[2] = .21;
@@ -78,6 +95,7 @@ guide.fill(0);
 input[9] = 1;
 step();
 assert.deepEqual(vertices, rest);
+assert.deepEqual(strands, restHairs);
 assert.deepEqual(pose, fixed);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
 

@@ -133,7 +133,7 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
 // Light, estimated from the front reference by fitting shaded and lit skin against the normals of the fitted head.
 // Least squares over 22000 patches of skin and clothes in the front photo. The sun's strength and tint are held down so that skin
 // and leather keep their own color when seen from the lit side; the gold of the rim is in the glints of skin.wgsl.
-const sun_azimuth = if (types.studio) -1.5 else -150.0;
+const sun_azimuth = if (types.studio) 2.4 else -150.0;
 const sun_elevation = if (types.studio) 10.9 else 6.0;
 pub const sun_dir: Vec = blk: {
     const a = std.math.degreesToRadians(sun_azimuth);

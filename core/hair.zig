@@ -525,7 +525,11 @@ pub fn bind(gpa: std.mem.Allocator, skin: types.Part, curves: []align(1) const C
             .up = skin.vertices[curve.root].normal,
             .points = undefined,
             .radius = curve.radii,
-            .color = if (curve.kind == 1) .{ 0.039, 0.033, 0.027 } else .{ 0.014, 0.014, 0.013 },
+            .color = switch (curve.kind) {
+                0 => .{ 0.58, 0.39, 0.25 },
+                1 => .{ 0.029, 0.027, 0.024 },
+                else => .{ 0.012, 0.012, 0.011 },
+            },
             .kind = @fromBackingInt(@intCast(curve.kind)),
         };
         for (&strand.points, curve.points) |*p, xyz| p.* = xyz;

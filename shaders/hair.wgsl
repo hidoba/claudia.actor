@@ -41,16 +41,31 @@ const SHUT_LASH = 4.0;
   var sun = frame.sun_color.rgb * day * (color * wrap * 0.5 + (mirror + through + inside) * 1.5);
 
   if (STUDIO) {
-    sun = frame.sun_color.rgb * day * (color * wrap * .5 + mirror * .48 + inside * .5);
+    sun = frame.sun_color.rgb * day * (color * wrap * .66 + mirror * .62 + inside * .6);
   }
   let radius = floor(p.w) * 0.001 * frame.params.y;
-  // Fuzz shows only along the outline; elsewhere the skin texture has it. The root decides for the whole hair.
+  // The original portrait only needs fuzz along the outline. The root decides for the whole hair.
   let slant = abs(dot(up, normalize(frame.camera.xyz - hair[first].xyz)));
   var opacity = select(1.0, smoothstep(0.2, 0.1, slant), look.w == FUZZ);
   if (look.w == SHUT_LASH) { opacity = frame.sh[select(0, 1, distance(p.xyz, frame.eye[1].xyz) < distance(p.xyz, frame.eye[0].xyz))].w; }
   // Mostly mirrored sky, so less tinted than the light on skin.
   let fill = ambient(normalize(normalize(cv) + up));
-  let sky = color * mix(fill, vec3f(dot(fill, vec3f(0.3, 0.5, 0.2))), 0.7);
+  var sky = color * mix(fill, vec3f(dot(fill, vec3f(0.3, 0.5, 0.2))), 0.7);
+  if (STUDIO && look.w != FUZZ) {
+    // Let skin show through the thinner, more isolated hairs.
+    opacity *= .86;
+    sky += .49 * color;
+  }
+  if (STUDIO && look.w == FUZZ) {
+    // Translucent hairs also catch the flash over the face. Keep the
+    // projected radius physical and let the existing coverage fade them.
+    let rim = pow(1.0 - slant, 2.0);
+    let sheen = lobe(sl + sv - .07, .42);
+    let scatter = smoothstep(-.4,.4,dot(up,l));
+    sky = sqrt(color) * fill * (.59 + .48 * rim);
+    sun = sqrt(color) * frame.sun_color.rgb * scatter * (.48 + .67 * sheen + rim * .56);
+    opacity = (.17 + .53 * smoothstep(2.,9.,frame.params.y)) * (.69 + .31 * rim);
+  }
 
   let bleed = select(vec4f(0.0), vec4f(fill * vec3f(0.13, 0.03, 0.015) * saturate(dot(up, to_eye)), 8.0 * radius), look.w == SHUT_LASH);
   let from_middle = (f32(v & 1u) * 2.0 - 1.0) * (radius + 0.5 + bleed.a);
@@ -73,5 +88,6 @@ fn lobe(x: f32, width: f32) -> f32 {
   let shaded = 0.4 * saturate(in.sun.a) * min(in.bleed.a, 1.0) * saturate((in.sky.a + 0.5 + in.bleed.a - from_middle) / (in.bleed.a + 0.5));
   let side = min(from_middle / max(in.sky.a, 0.5), 1.0);
   let round = 0.45 + 0.7 * sqrt(1.0 - side * side);
-  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - in.bleed.rgb) * alpha, alpha), vec4f(0.0, 0.0, 0.0, max(alpha, shaded)));
+  let occlude = select(max(alpha, shaded), 0., STUDIO);
+  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - in.bleed.rgb) * alpha, alpha), vec4f(0.0, 0.0, 0.0, occlude));
 }

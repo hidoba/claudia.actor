@@ -17,7 +17,8 @@ const SHADERS = ['shadow', ...LIT, 'sss', 'post'];
 const withGroom = document.documentElement.hasAttribute('data-groom');
 if (withGroom) SHADERS.push('groom');
 const studio = document.documentElement.dataset.portrait === 'claudia';
-const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [8, 'enamel', '-srgb'], [10, 'eye', '-srgb']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
+const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [8, 'enamel', '-srgb'],
+  [9, 'skin-micro', ''], [10, 'eye', '-srgb']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
   [8, 'clothes-albedo', '-srgb'], [9, 'clothes-detail', ''], [10, 'eye', '-srgb']];
 
 // Fills a mip level from the one above, or level 0 of a detail map from its four gray images.
@@ -107,13 +108,16 @@ async function createRenderer() {
     multisample: { count: SAMPLES } };
   const over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
   const blended = { format: HDR, blend: { color: over, alpha: over }, writeMask: 7 }; // rgb; alpha keeps what the skin stored there
+  // Occlude the scattered skin light *after* diffusion at fine hair edges.
+  // Scene alpha is the gain that fs_v applies when recombining the skin.
+  const fibre = studio ? { format: HDR, blend: { color: over, alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' } } } : blended;
   const tear = { targets: [{ format: HDR, blend: { color: over, alpha: over } }, blended],
     depthStencil: { ...depthStencil, depthWriteEnabled: false } };
   const screen = { layouts: [sceneLayout, pairLayout], targets: [{ format: HDR }] };
   const compiled = Promise.all([
     pipeline({ file: 'shadow', layouts: [shadowLayout], buffers: [vertexStream], depthStencil }),
     pipeline({ ...scene, file: 'background', depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' } }),
-    pipeline({ ...scene, file: 'hair', primitive: { topology: 'triangle-strip' }, targets: [blended, blended],
+    pipeline({ ...scene, file: 'hair', primitive: { topology: 'triangle-strip' }, targets: [fibre, blended],
       depthStencil: { ...depthStencil, depthWriteEnabled: false } }),
     pipeline({ ...screen, file: 'sss', entry: 'fs_h' }),
     pipeline({ ...screen, file: 'sss', entry: 'fs_v' }),
@@ -175,7 +179,8 @@ async function createRenderer() {
 
   const shadowMap = device.createTexture({ size: [2048, 2048], format: 'depth32float',
     usage: RENDER_ATTACHMENT | TEXTURE_BINDING }).createView();
-  const anisotropic = device.createSampler({ addressModeU: 'repeat', magFilter: 'linear', minFilter: 'linear',
+  const anisotropic = device.createSampler({ addressModeU: 'repeat', addressModeV: studio ? 'repeat' : 'clamp-to-edge',
+    magFilter: 'linear', minFilter: 'linear',
     mipmapFilter: 'linear', maxAnisotropy: 8 });
   const comparison = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
   const groomReady = cut?.then(([{ createGroom }, packet]) =>

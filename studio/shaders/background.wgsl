@@ -30,7 +30,7 @@ struct Backdrop {
         shadow += 1. - textureSampleCompareLevel(shadow_map, shadow_samp, sample_uv, .99999);
       }
     }
-    wall *= 1. - shadow * (.68/24.) * smoothstep(.53,.45,edge) * vec3f(.94,.98,1.04);
+    wall *= 1. - shadow * (.85/24.) * smoothstep(.53,.45,edge) * vec3f(.96,1.,1.07);
   }
   return SceneOut(vec4f(wall,1.),vec4f(0.));
 }

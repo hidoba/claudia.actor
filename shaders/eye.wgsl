@@ -32,6 +32,12 @@ const FLESH = 2u;
   let side = u32(distance(pos, frame.eye[1].xyz) < distance(pos, frame.eye[0].xyz));
   let kind = u32(ao_aux.y + 0.5);
   var p = pos;
+  if (STUDIO && kind == 5u) {
+    // Keep the lid shadow above the rendered globe. At the top of the
+    // iris the fitted sheet can otherwise intersect it and cut the shade off.
+    let d = pos - frame.eye[side].xyz;
+    p += normalize(d) * (.44 * smoothstep(.44,.19,abs(uv.x-.5)));
+  }
   if (kind == SHADE) { // lay the sheet onto the eye, wherever it looks
     let d = normalize(pos - frame.eye[side].xyz);
     let c = dot(d, frame.gaze[side].xyz);
@@ -96,7 +102,7 @@ fn fresnel(nv: f32) -> f32 {
   let caustic = smoothstep(-0.2, 1.0, dot(at, -across) / IRIS_RADIUS) * 2.5 * saturate(dot(gaze, l) + 0.35);
   let iris_light = iris * (ambient(gaze) + frame.sun_color.rgb * (sunlit * (0.25 * saturate(dot(gaze, l)) + caustic)));
 
-  let white_color = select(white_light, white_light * mix(vec3f(.5,.32,.28), vec3f(.98), smoothstep(.08,.81,nv)), STUDIO);
+  let white_color = select(white_light, white_light * mix(vec3f(.46,.29,.26), vec3f(.89,.88,.86), smoothstep(.08,.87,nv)), STUDIO);
   let body = mix(white_color, iris_light, smoothstep(IRIS_RADIUS + 0.5, IRIS_RADIUS - 0.5, r) * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
   let f = fresnel(nv);
   var wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f
@@ -118,10 +124,10 @@ fn shade(mm: f32, along: f32) -> f32 {
   if (in.kind == 5u) {
     // The studio occlusion sheet already moves with both lids. v is
     // distance between the lid edges and u runs from temple to tear duct.
-    let top = 1. - smoothstep(.01,.5,in.uv.y);
+    let top = 1. - smoothstep(.01,.52,in.uv.y);
     let corner = smoothstep(.18,.465,abs(in.uv.x-.5));
-    let dark = (.47*top + .42*corner + .12*smoothstep(.72,1.,in.uv.y)) * (1.-frame.sh[in.side].w);
-    return SceneOut(vec4f(vec3f(.09,.039,.037)*dark,dark),vec4f(vec3f(0.),dark));
+    let dark = saturate(.62*top + .52*corner + .18*smoothstep(.68,1.,in.uv.y)) * (1.-frame.sh[in.side].w);
+    return SceneOut(vec4f(vec3f(.051,.026,.025)*dark,dark),vec4f(vec3f(0.),dark));
   }
   if (in.kind == SHADE) {
     let dark = 1.0 - shade(in.uv.y, in.uv.x);
