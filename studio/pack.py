@@ -429,15 +429,23 @@ def textures(w, micro):
 
     # Keep the UE UVs. The browser decodes albedo in sRGB and samples the
     # four detail channels as independent linear planes.
-    skin = rgb("studio167/Skin167_B6", 2048) ** 2.2
-    # Match the studio vermilion tint within the lip region only.
+    # Lip174 is the corrected studio atlas. Its basename is shared with
+    # the old atlas, but the transition at the Cupid's bow is different.
+    skin = rgb("studio174/Skin167_B6", 2048) ** 2.2
+    # Tint the lip once in linear light. A second threshold on the tinted
+    # colour in the fragment shader used to brighten the upper lip border.
     v, u = np.ogrid[0:1:2048j, 0:1:2048j]
-    mask = smooth(0.096, 0.065, np.hypot(u - 0.5, (v - 0.586) * 1.95)) * smooth(
-        0.43, 0.13, skin[:, :, 1] / np.maximum(0.01, skin[:, :, 0])
-    )
-    rose = skin * [0.92, 0.65, 0.67] + [0.015, 0.057, 0.073]
+    ratio = skin[:, :, 1] / np.maximum(0.01, skin[:, :, 0])
+    mask = smooth(0.104, 0.074, np.hypot(u - 0.5, (v - 0.586) * 1.95)) * smooth(0.45, 0.19, ratio)
+    upper = smooth(0.581, 0.559, v)
+    rose = skin * [1.095, 0.572, 0.456] + [0.018, 0.05, 0.05]
+    rose *= 1 + upper[:, :, None] * [0.0, 0.25, 0.19]
     skin += (rose - skin) * mask[:, :, None]
-    save("skin-albedo", encode(skin), 96)
+    # Keep the rose-to-skin transition neutral. The source blue channel
+    # falls off first here, which otherwise leaves a narrow orange fringe.
+    border = 4 * mask * (1 - mask) * upper
+    skin += border[:, :, None] * [0.028, 0.026, 0.044]
+    save("skin-albedo", encode(skin), 98)
     # UE normal maps point along +v in green. Super Real uses -v.
     normal = rgb("studio165/OralNormal165", 1024)
     for i, channel in enumerate("xy"):
@@ -448,7 +456,7 @@ def textures(w, micro):
     from scipy.ndimage import gaussian_filter
 
     pits = cavity - gaussian_filter(cavity, 4)
-    save("skin-detail-z", 0.395 - 0.096 * np.clip(wet * 2, 0, 1) + 0.11 * pits)
+    save("skin-detail-z", 0.395 - 0.078 * np.clip(wet * 2, 0, 1) + 0.11 * pits)
     save("skin-detail-w", 1 - 0.39 * np.maximum(pits, 0), 96)
 
     # Independent tile at original resolution. Keep XY, recess and ridge

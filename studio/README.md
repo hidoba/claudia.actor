@@ -35,14 +35,16 @@ python3 studio/pack_groom.py --work "$CLAUDIA/work"
 
 - `--base` holds the matching neutral LOD0 `Face.json` and `Body.json` in world metres.
 - `--runtime` is the trusted local face evaluator with initialize, load_skin, meta, raw, and evaluate_skin entry points.
-- `--work` holds the gs175 rig package and blink exports, the studio165 and studio167 textures, the assembled170 torso transform, the cycles171 UV, material and garment exports, and the Brows167C, Sweep164 and VellusFace curves. The packer only reads these files.
+- `--work` holds the gs175 rig package and blink exports, the studio165 normal, the corrected `studio174/Skin167_B6.png` base color, the assembled170 torso transform, the cycles171 UV, material and garment exports, and the Brows167C, Sweep164 and VellusFace curves. The packer only reads these files.
 - `--micro` contains the MetaHuman skin tiles `T_SkinMicro3_N.png` and `T_skinMicro3_CAV.png` exported at the native 1024 × 1024 resolution. An underscore and export hash before the extension are also accepted.
 
 The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 54 named facial channels as sparse offsets. The live guide and audio controls operate on that linear blend. Nonlinear corrective shapes from combined MetaHuman expressions can look different. Studio lighting uses a directional key, spherical harmonic fill, corneal reflections and a shadowed wall. It approximates the original area lights.
 
 The WebAssembly test checks the draw ranges, finite vertex and strand data, independent blinks, jaw opening, live head motion and restoration of the rest pose. No camera or microphone access is needed for these checks.
 
-## Hair rendering
+## Skin and hair rendering
+
+The Lip174 atlas repairs the transition from the philtrum to the upper lip. The packer applies the lip color once in linear light and feathers it into the skin. Rebuild the private texture pack and site together when upgrading from the older studio167 atlas. The shader uses the lip mask for surface relief only.
 
 Both builds retain the 2048 × 2048 studio base color and the 1024 × 1024 face normal. The shader adds high-frequency relief using the tiled micro normal, cavity and ridge channels and a UV-anchored pore profile. Its gradient affects both lobes of the skin reflection. This is shading detail, so pores do not displace the mesh silhouette. The studio skin pass reuses the texture binding left free by the procedural shirt.
 

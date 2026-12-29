@@ -266,8 +266,12 @@ async function createRenderer() {
   };
 
   const commands = [];
+  // The spare w before frame.params is sh[8].w in common.wgsl. The
+  // studio cut and its indirect shadow switch on and off together.
+  const uniforms = groom && new Float32Array(memory.buffer, avatar_buffer(FRAME), avatar_buffer_len(FRAME) / 4);
   const draw = () => {
     if (canvas.width !== width || canvas.height !== height) resize();
+    if (groom) uniforms[uniforms.length - 5] = Number(groom.visible);
     upload(frame, FRAME);
     upload(vertices, VERTICES);
     upload(strands, STRANDS);

@@ -44,6 +44,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   document.querySelector('#views').parentElement.after(section);
   return {
     pose,
+    get visible() { return visible > 0; },
     shadow(pass) {
       if (!visible) return;
       pass.setPipeline(shadow);

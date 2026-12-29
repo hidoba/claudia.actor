@@ -102,7 +102,15 @@ fn fresnel(nv: f32) -> f32 {
   let caustic = smoothstep(-0.2, 1.0, dot(at, -across) / IRIS_RADIUS) * 2.5 * saturate(dot(gaze, l) + 0.35);
   let iris_light = iris * (ambient(gaze) + frame.sun_color.rgb * (sunlit * (0.25 * saturate(dot(gaze, l)) + caustic)));
 
-  let white_color = select(white_light, white_light * mix(vec3f(.46,.29,.26), vec3f(.89,.88,.86), smoothstep(.08,.87,nv)), STUDIO);
+  var white_color = white_light;
+  if (STUDIO) {
+    // The temple side sits in shadow. Anchor the falloff to the eye
+    // sockets so that it stays put when the character looks around.
+    let inward = normalize(frame.eye[1u-in.side].xyz - center);
+    let nasal = smoothstep(-.7,.58,dot(n_white,inward));
+    white_color *= mix(vec3f(.46,.29,.26),vec3f(.89,.88,.86),smoothstep(.08,.87,nv))
+                 * mix(vec3f(.84,.72,.69),vec3f(1.23,1.05,1.03),nasal);
+  }
   let body = mix(white_color, iris_light, smoothstep(IRIS_RADIUS + 0.5, IRIS_RADIUS - 0.5, r) * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
   let f = fresnel(nv);
   var wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f

@@ -70,22 +70,26 @@ fn follicle(uv: vec2f) -> vec3f {
     albedo = mix(shoulder, albedo*vec3f(.816,.884,1.035),face);
     detail = mix(vec4f(128./255.,128./255.,.606,1.),detail,face);
     lip = smoothstep(.093,.055,length((in.uv-vec2f(.5,.586))*vec2f(1.,1.95))) * smoothstep(.47,.19,albedo.g/max(.01,albedo.r));
-    albedo *= mix(vec3f(1.),vec3f(1.19,.88,.68),lip);
     // Broad variation in the studio skin tint, in the original face UVs.
-    // Keep the nose and brow light and let the temples fall into shadow.
     let centre = abs(in.uv.x - .5);
-    let forehead = smoothstep(.16,.06,centre) * smoothstep(.367,.295,in.uv.y);
+    let forehead = smoothstep(.105,.025,centre) * smoothstep(.367,.295,in.uv.y);
     let nose = smoothstep(.085,.028,centre) * smoothstep(.33,.395,in.uv.y) * smoothstep(.54,.467,in.uv.y);
-    let upperLip = smoothstep(.59,.55,in.uv.y) * lip;
-    let jaw = smoothstep(.48,.60,in.uv.y) * smoothstep(.74,.665,in.uv.y);
-    albedo *= 1. + vec3f(.19,.117,.144) * forehead + vec3f(.22,.216,.23) * nose
-               + vec3f(.53,.73,.68) * upperLip - (.047 + .089 * centre) * jaw * (1.-lip);
+    let cheek = smoothstep(.37,.45,in.uv.y) * smoothstep(.59,.48,in.uv.y);
+    let orbital = 1. - smoothstep(.047,.096,length((vec2f(centre,in.uv.y)-vec2f(.121,.375))*vec2f(1.,1.67)));
+    // The tear ducts also have separate UV islands above the scalp.
+    let duct = 1. - smoothstep(.005,.017,distance(vec2f(centre,in.uv.y),vec2f(.079,.382)));
+    let inner = 1. - smoothstep(.009,.025,distance(vec2f(centre,in.uv.y),vec2f(.476,.125)));
+    let jaw = smoothstep(.663,.724,in.uv.y) * smoothstep(.80,.74,in.uv.y);
+    let tip = 1. - smoothstep(.008,.028,distance(vec2f(centre,in.uv.y),vec2f(0.,.471)));
+    albedo *= 1. + vec3f(.18,.10,.14) * forehead + vec3f(.18,.16,.18) * nose + .122 * tip
+               + vec3f(.086,.065,.082) * cheek * smoothstep(.052,.10,centre)
+               - vec3f(.17,.024,.021) * orbital * smoothstep(.069,.103,centre) - .17 * jaw
+               + vec3f(.25,.056,.055) * duct + vec3f(.16,-.062,-.074) * inner;
 
     // The studio knit is procedural, leaving texture slot 9 for the
     // tileable MetaHuman micro normal, cavity and ridge channels.
     let tile = textureSampleBias(clothes_detail, samp, in.uv * 17., -.35);
     let weight = face * (1. - .93 * lip) * (1. - .24 * forehead) * mix(.75,1.,smoothstep(2.,6.,frame.params.y));
-    let cheek = smoothstep(.37,.45,in.uv.y) * smoothstep(.59,.48,in.uv.y);
     let pores = follicle(in.uv) * weight * (.26 + .54 * cheek + .29 * nose);
     let pore = (tile.z - .19) * weight;
     let ridge = (tile.w - .14) * weight;
@@ -115,10 +119,11 @@ fn follicle(uv: vec2f) -> vec3f {
   let facing = saturate(level * 6.0 + 0.6);
   var skim = vec3f(0.0);
   var lit = vec3f(0.0);
+  var shadow = 1.;
   if (facing > 0.0) {
     // Where the sun skims the skin, every ridge shades the slope behind it.
     let ridge = smoothstep(0.0, 1.4, nl / (max(level, 0.0) + 0.08));
-    let shadow = sun_shadow(in.pos, ng);
+    shadow = sun_shadow(in.pos, ng);
     let light = mix(shadow, 1., select(0., .45 * smoothstep(.69,.78,in.uv.y), STUDIO));
     skim = frame.sun_color.rgb * (facing * light * ridge);
     lit = skim * saturate(nl + 2.0 * open * open - 1.0);
@@ -160,8 +165,15 @@ fn follicle(uv: vec2f) -> vec3f {
     let wide = ggx(normalize(mix(n,ng,.58)),v,l,rough * 1.16,F0);
     shine = lit * (.31 * tight * relief + 1.57 * wide) + ambient_specular(reflect(-v,n),rough)*mirror;
     let edge = 1. - smoothstep(.27, .96, slant);
-    let fill = .038 + .122 * clamp(ng.x, -.6, .6) + .076 * ng.y;
-    diffuse *= 1. + face * (fill - edge * vec3f(.38,.34,.32));
+    // Allow indirect light around the cheeks and nose. Attenuate it
+    // where the fringe and side locks also block the studio key.
+    let fill = -.008 + .029 * clamp(ng.x, -.6, .6) + .06 * ng.y;
+    let side = abs(in.uv.x-.5);
+    let temple = smoothstep(.029,.095,side) * smoothstep(.34,.27,in.uv.y);
+    let ear = smoothstep(.262,.324,side) * smoothstep(.64,.55,in.uv.y);
+    let occlusion = frame.sh[8].w * max(.43 * temple,.58 * ear) * smoothstep(.17,.22,in.uv.y) * (1.-.44 * shadow);
+    diffuse *= 1. + face * (fill - edge * vec3f(.124,.135,.149) - occlusion);
+    shine *= 1. - face * occlusion;
   }
   // Half of the texture's brightness variation skips the blur in sss.wgsl, so freckles and pores stay crisp.
   // Creases are darkened after the blur, which would fill them with light again.
