@@ -9,6 +9,8 @@ const original = memory.buffer;
 const buffer = (id, Type = Float32Array) => new Type(original, avatar_buffer(id), avatar_buffer_len(id) / 4);
 const vertices = buffer(1), indices = buffer(3, Uint32Array), draws = buffer(4, Uint32Array);
 const strands = buffer(5), input = buffer(6), guide = buffer(7);
+const pose = buffer(8);
+assert.equal(pose.length, 24);
 const count = vertices.length / 6;
 assert.equal(buffer(2).length, 4 * count);
 assert.ok(indices.every(i => i < count));
@@ -30,6 +32,11 @@ function step() {
 input[9] = 1;
 step();
 const rest = vertices.slice();
+const fixed = pose.slice();
+input[2] = .7;
+step();
+assert.deepEqual(pose, fixed, 'orbit does not move the hair');
+input[2] = 0;
 function force(channel) {
   input[9] = 2;
   input.fill(0, 16);
@@ -53,11 +60,44 @@ input[9] = 0;
 guide[0] = 1;
 guide[2] = .21;
 guide[15 + 32] = guide[15 + 33] = .8;
-for (let i = 0; i < 36; i++) avatar_update(1 / 60);
+let lag = 0;
+for (let i = 0; i < 36; i++) {
+  avatar_update(1 / 60);
+  assert.ok(pose.every(Number.isFinite));
+  lag = Math.max(lag, Math.hypot(...pose.subarray(16, 19)));
+}
+assert.ok(lag > .1 && lag < 8, 'ends follow the guide with bounded lag');
 step();
 assert.ok(vertices.some((v, i) => Math.abs(v - rest[i]) > 8), 'guide moves head');
+// Compare the groom matrix to the actual posed left eye, independent of orbit.
+for (let k = 0; k < 3; k++) {
+  const eye = pose[k+12] - 31.33 * pose[k] - .26 * pose[k+4] - 14.60 * pose[k+8];
+  assert.ok(Math.abs(eye - buffer(0)[48+k]) < .001, 'hair follows the skull');
+}
 guide.fill(0);
 input[9] = 1;
 step();
 assert.deepEqual(vertices, rest);
+assert.deepEqual(pose, fixed);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
+
+if (process.argv[3]) {
+  const data = await readFile(process.argv[3]);
+  assert.equal(data.toString('ascii', 0, 4), 'BOB1');
+  const n = data.readUInt32LE(4), steps = data.readUInt32LE(8), clip = data.readUInt32LE(12);
+  assert.ok(steps >= 2 && n > 0 && clip > 0 && clip % 3 === 0);
+  assert.equal(data.length, 16 + 12 * (clip + n * steps));
+  const kinds = new Set();
+  for (let i = 0; i < clip + n * steps; i++) {
+    const off = 16 + i * 12;
+    const kind = data[off+7] & 3;
+    kinds.add(kind);
+    if (i < clip) continue;
+    assert.ok(kind < 2);
+    const norm = Math.hypot(data.readInt8(off+8), data.readInt8(off+9), data.readInt8(off+10));
+    assert.ok(Math.abs(norm - 127) < 1);
+    if ((i - clip) % steps === 0) assert.equal(data[off+11], 0, 'anchored root');
+  }
+  assert.equal(kinds.size, 4, 'black hair, copper, star and pin');
+  console.log('Studio cut passed with', n, 'curves and', steps, 'points per curve');
+}

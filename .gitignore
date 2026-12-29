@@ -5,3 +5,4 @@ zig-out/
 # Local build products from the Claudia studio exports
 /core/claudia.bin
 /studio/textures/
+/studio/groom.bin

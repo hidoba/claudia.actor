@@ -1,10 +1,19 @@
 # Claudia studio portrait
 
-This modification adds a local portrait to [super-real by David Dalcu](https://github.com/ddalcu/super-real). It uses the original WebGPU render passes, Zig SIMD deformer, live rig, audio input, and face guide. The camera, lighting, clothing, eye and skin shading are adapted to the studio shot. The head has eyebrows and eyelashes, with no scalp hair.
+This modification adds a local portrait to [super-real by David Dalcu](https://github.com/ddalcu/super-real). It uses the original WebGPU render passes, Zig SIMD deformer, live rig, audio input, and face guide. The camera, lighting, clothing, eye and skin shading are adapted to the studio shot. Both Claudia builds include eyebrows and eyelashes.
 
 ## Build and view
 
-Use Zig 0.17.1 and a WebGPU browser. The optional test also uses Node.js. From the repository root with the local asset pack present, run
+Use Zig 0.17.1 and a WebGPU browser. The optional test also uses Node.js. With the local asset pack present, run these commands from the repository root for the studio bob and star clip.
+
+```sh
+zig build -Dhair install test
+python3 -m http.server 8077 --bind 127.0.0.1 --directory zig-out/claudia-hair
+```
+
+Open [Claudia with hair](http://127.0.0.1:8077/). **Controls → Hair** switches between Full (24,576 curves), Light (12,288 curves), and Off. **Turn** orbits the camera. **Shake** and **Nod** move the head and the hair tips.
+
+To leave scalp hair and the clip out of the download, use the smaller build.
 
 ```sh
 zig build -Dclaudia install test
@@ -15,12 +24,13 @@ Open [the local portrait](http://127.0.0.1:8076/). Drag to orbit, scroll to zoom
 
 ## Preparing the private assets
 
-The public source branch excludes the generated `core/claudia.bin` and `studio/textures/*.avif`. The built WebAssembly module includes the geometry. Keep the output folder with the private assets.
+The public source branch excludes the generated `core/claudia.bin`, `studio/textures/*.avif`, and `studio/groom.bin`. The built WebAssembly module includes the geometry. Keep the output folder with the private assets.
 
 To regenerate the pack, use the Claudia export workstation with NumPy, SciPy, Numba, Pillow with AVIF support and its local native face evaluator. The packer reads the assembled character and studio snapshot once. The browser does not need a native plugin, Unreal, or a model server.
 
 ```sh
 python3 studio/pack.py --work "$CLAUDIA/work" --base "$NEUTRAL_EXPORT" --runtime "$ASSEMBLED_SO"
+python3 studio/pack_groom.py --work "$CLAUDIA/work"
 ```
 
 - `--base` holds the matching neutral LOD0 `Face.json` and `Body.json` in world metres.
@@ -30,3 +40,11 @@ python3 studio/pack.py --work "$CLAUDIA/work" --base "$NEUTRAL_EXPORT" --runtime
 The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 54 named facial channels as sparse offsets. The live guide and audio controls operate on that linear blend. Nonlinear corrective shapes from combined MetaHuman expressions can look different. Studio lighting uses a directional key, spherical harmonic fill, corneal reflections and a shadowed wall. It approximates the original area lights.
 
 The WebAssembly test checks the draw ranges, finite vertex and strand data, independent blinks, jaw opening, live head motion and restoration of the rest pose. No camera or microphone access is needed for these checks.
+
+## Hair rendering
+
+The optional groom packer reads `Claudia.bin` from the studio working directory and the neutral `Star.json` and `Pin.json` from `gs175/meshes/neutral`. It selects a repeatable subset of the 98,760 curves, keeping extra detail in the copper streak and bangs. It builds an inset surface from fibre density at the back and sides to prevent gaps at lower strand counts.
+
+WebGPU renders the main ribbons with depth writes, then blends the fine hairs with subpixel coverage. A smaller set casts shadows. The full and light modes share one GPU buffer. Switching to Light reduces draw work while keeping the same download size. The packed cut adds about 10 MB at the default settings.
+
+Buffer 8 supplies a 96-byte uniform containing the live head transform and two damped offsets. The shader blends these across the lower locks. The roots and clip follow the skull directly. Tip motion approximates inertia and has no strand-to-strand or shoulder collision solver.

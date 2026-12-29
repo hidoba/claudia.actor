@@ -7,13 +7,15 @@ const button = document.querySelector('#mic');
 
 const SAMPLES = 4;
 const HDR = 'rgba16float';
-const FRAME = 0, VERTICES = 1, STATICS = 2, INDICES = 3, DRAWS = 4, STRANDS = 5, INPUT = 6, GUIDE = 7; // avatar_buffer kinds
+const FRAME = 0, VERTICES = 1, STATICS = 2, INDICES = 3, DRAWS = 4, STRANDS = 5, INPUT = 6, GUIDE = 7, GROOM = 8; // avatar_buffer kinds
 const STRAND_BYTES = 128;
 const TEAR = 2;
 const MATERIALS = [['skin', 'fs'], ['eye', 'fs'], ['eye', 'fs_tear'], ['mouth', 'fs'], // indexed by types.Material
   ['clothes', 'fs_leather'], ['clothes', 'fs_shirt'], ['clothes', 'fs_metal']];
 const LIT = ['background', 'skin', 'eye', 'mouth', 'clothes', 'hair']; // files that also use lighting.wgsl
 const SHADERS = ['shadow', ...LIT, 'sss', 'post'];
+const withGroom = document.documentElement.hasAttribute('data-groom');
+if (withGroom) SHADERS.push('groom');
 const studio = document.documentElement.dataset.portrait === 'claudia';
 const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [8, 'enamel', '-srgb'], [10, 'eye', '-srgb']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
   [8, 'clothes-albedo', '-srgb'], [9, 'clothes-detail', ''], [10, 'eye', '-srgb']];
@@ -65,6 +67,7 @@ async function createRenderer() {
   const images = TEXTURES.map(([, name, encoding]) => Promise.all((encoding ? [''] : ['-x', '-y', '-z', '-w'])
     .map(plane => decode(`textures/${name}${plane}.avif`))));
   const booting = core ?? boot();
+  const cut = withGroom ? Promise.all([import('./groom.js'), load('groom.bin')]) : undefined;
   const text = async name => [name, await (await load(`shaders/${name}.wgsl`)).text()];
   const fetched = Promise.all(['common', 'lighting', ...SHADERS].map(text));
 
@@ -175,8 +178,10 @@ async function createRenderer() {
   const anisotropic = device.createSampler({ addressModeU: 'repeat', magFilter: 'linear', minFilter: 'linear',
     mipmapFilter: 'linear', maxAnisotropy: 8 });
   const comparison = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
-  const [views, [shadowPipeline, background, hair, blurAcross, blurDown, post, ...materials]] =
-    await Promise.all([Promise.all(textures), compiled]);
+  const groomReady = cut?.then(([{ createGroom }, packet]) =>
+    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
+  const [views, [shadowPipeline, background, hair, blurAcross, blurDown, post, ...materials], groom] =
+    await Promise.all([Promise.all(textures), compiled, groomReady]);
   for (const worker of workers.splice(0)) worker.terminate();
   const byBinding = [{ buffer: frame }, anisotropic, comparison, shadowMap];
   byBinding[7] = { buffer: strands };
@@ -203,6 +208,7 @@ async function createRenderer() {
     pass.setVertexBuffer(0, vertices);
     pass.setIndexBuffer(indices, 'uint32');
     drawParts(pass, shadows);
+    groom?.shadow(pass);
   };
   const drawScene = pass => {
     pass.setBindGroup(0, sceneBindings);
@@ -212,6 +218,7 @@ async function createRenderer() {
     pass.setPipeline(background);
     pass.draw(3);
     drawParts(pass, opaque);
+    groom?.draw(pass);
     pass.setPipeline(hair);
     pass.draw(14, strandCount);
     drawParts(pass, tears);
@@ -259,6 +266,7 @@ async function createRenderer() {
     upload(frame, FRAME);
     upload(vertices, VERTICES);
     upload(strands, STRANDS);
+    if (groom) upload(groom.pose, GROOM);
     output.view = context.getCurrentTexture().createView();
     const encoder = device.createCommandEncoder();
     for (let i = 0; i < passes.length; i++) {

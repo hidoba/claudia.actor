@@ -3,7 +3,8 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     // zig build: a folder ready to serve in zig-out/web. It is staged in the cache, and web/publish.sh replaces the site in one step.
-    const claudia = b.option(bool, "claudia", "Build the locally packed Claudia portrait") orelse false;
+    const hair = b.option(bool, "hair", "Build Claudia with the studio cut and hair clip") orelse false;
+    const claudia = (b.option(bool, "claudia", "Build the locally packed Claudia portrait") orelse false) or hair;
     const wasm = b.addExecutable(.{ .name = "avatar", .root_module = core(b, claudia, .{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
@@ -18,6 +19,11 @@ pub fn build(b: *std.Build) void {
         .include_extensions = &.{ ".html", ".js", ".avif", ".bin", ".wasm", ".wgsl", "LICENSE", "LICENSE-APACHE-2.0", "NOTICE" },
     });
     if (claudia) _ = site.addCopyDirectory(b.path("studio/textures"), "textures", .{ .include_extensions = &.{".avif"} });
+    if (hair) {
+        _ = site.addCopyFile(b.path("studio/groom.bin"), "groom.bin");
+        _ = site.addCopyFile(b.path("studio/groom.js"), "groom.js");
+        _ = site.addCopyFile(b.path("studio/shaders/groom.wgsl"), "shaders/groom.wgsl");
+    }
     for (list(b, "shaders", ".wgsl")) |name| {
         const custom = claudia and (std.mem.eql(u8, name, "background.wgsl") or std.mem.eql(u8, name, "clothes.wgsl") or std.mem.eql(u8, name, "mouth.wgsl"));
         const path = b.fmt("shaders/{s}", .{name});
@@ -25,8 +31,9 @@ pub fn build(b: *std.Build) void {
     }
     const publish = b.addSystemCommand(&.{ "/bin/sh", "web/publish.sh" });
     publish.addDirectoryArg(site.getDirectory());
-    publish.addDirectoryArg(b.graph.path(.install_prefix, if (claudia) "claudia" else "web"));
+    publish.addDirectoryArg(b.graph.path(.install_prefix, if (hair) "claudia-hair" else if (claudia) "claudia" else "web"));
     publish.addArg(if (claudia) "claudia" else "original");
+    if (hair) publish.addArg("data-groom");
     publish.has_side_effects = true;
     b.getInstallStep().dependOn(&publish.step);
 
@@ -35,6 +42,7 @@ pub fn build(b: *std.Build) void {
     if (claudia) {
         const check = b.addSystemCommand(&.{ "node", "studio/check.mjs" });
         check.addFileArg(wasm.getEmittedBin());
+        if (hair) check.addFileArg(b.path("studio/groom.bin"));
         test_step.dependOn(&check.step);
     }
     for (list(b, "core", ".zig")) |name| {

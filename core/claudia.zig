@@ -67,3 +67,36 @@ pub fn build(gpa: Allocator, temp: Allocator) !Portrait {
     if (r.data.len != 0) return error.TrailingData;
     return .{ .parts = parts, .lips = lips, .hair = strands };
 }
+
+const camera = @import("camera.zig");
+
+/// The scalp uses the same rigid transform as the face. Let the two sides
+/// of the bob trail that motion, with no simulation driven by the viewer.
+pub const GroomPose = struct {
+    uniform: [6][4]f32 = undefined,
+    ends: [2]camera.Vec = @splat(@splat(0)),
+    velocity: [2]camera.Vec = @splat(@splat(0)),
+
+    pub fn update(self: *GroomPose, head: camera.Affine, dt: f32) void {
+        inline for (.{ head.x, head.y, head.z, head.t }, 0..) |v, i| {
+            self.uniform[i] = .{ v[0], v[1], v[2], if (i == 3) 1 else 0 };
+        }
+        // Closed-form damped spring with a short, bounded follow-through.
+        const omega: f32 = 19;
+        const decay = @exp(-omega * dt);
+        for (&self.ends, &self.velocity, 0..) |*end, *speed, i| {
+            const anchor = head.apply(.{ if (i == 0) -83 else 83, -100, -87 });
+            if (dt == 0) {
+                end.* = anchor;
+                speed.* = @splat(0);
+            }
+            const d = end.* - anchor;
+            const a = speed.* + camera.scale(d, omega);
+            end.* = anchor + camera.scale(d + camera.scale(a, dt), decay);
+            speed.* = camera.scale(speed.* - camera.scale(a, omega * dt), decay);
+            const delta = end.* - anchor;
+            const drift = camera.scale(delta, 0.53 / @sqrt(1 + camera.dot(delta, delta) / 225));
+            self.uniform[4 + i] = .{ drift[0], drift[1] * 0.38, drift[2], 0 };
+        }
+    }
+};

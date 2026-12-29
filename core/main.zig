@@ -41,6 +41,7 @@ const Avatar = struct {
     strands: []types.Strand,
     deform: deform.Deform,
     rig: Rig,
+    groom: if (types.studio) @import("root").GroomPose else void,
     hair: Hair,
     /// The hair grows on the first skin part, which leads the vertex stream.
     skin_len: usize,
@@ -95,6 +96,7 @@ const Avatar = struct {
         self.strands = try gpa.alloc(types.Strand, self.hair.strands.len);
         self.deform = try .init(gpa, scratch, parts.items);
         self.rig = .{};
+        if (types.studio) self.groom = .{};
         self.input = .{};
         self.frame = std.mem.zeroes(types.Frame);
         camera.light(&self.frame, self.vertices[0..vertex_count]);
@@ -124,6 +126,7 @@ const Avatar = struct {
         if (in.freeze == 2) @memcpy(&pose.weights, in.samples[0..pose.weights.len]); // forced channels, for test pictures
 
         self.deform.run(&pose, self.vertices);
+        if (types.studio) self.groom.update(pose.head, if (in.freeze != 0) 0 else dt);
         self.hair.update(self.vertices[0..self.skin_len], self.strands);
         for (types.eye_center, self.rig.gaze, &frame.eye, &frame.gaze, frame.sh[0..2], [2][2]types.Channel{ .{ .eyes_closed_r, .lid_tightener_r }, .{ .eyes_closed_l, .lid_tightener_l } }) |center, gaze, *eye, *out, *sh, lids| {
             const at = pose.head.apply(center);
@@ -154,6 +157,7 @@ const Avatar = struct {
             5 => std.mem.sliceAsBytes(self.strands),
             6 => std.mem.asBytes(&self.input),
             7 => std.mem.asBytes(&self.rig.guide),
+            8 => if (types.studio) std.mem.asBytes(&self.groom.uniform) else &.{},
             else => &.{},
         };
     }
