@@ -31,14 +31,29 @@ fn light_at(at: vec2i) -> vec4f {
 
 @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
   let at = vec2i(p.xy);
-  // A lens never cuts a head out of the background: soften where the depth of the skin jumps, and nowhere else.
+  // Soften the transition where the depth of the skin jumps.
   let center = light_at(at);
   let a = light_at(at - vec2i(1, 0));
   let b = light_at(at + vec2i(1, 0));
   let d = light_at(at - vec2i(0, 1));
   let e = light_at(at + vec2i(0, 1));
   let jump = max(max(max(a.a, b.a), max(d.a, e.a)), center.a) - min(min(min(a.a, b.a), min(d.a, e.a)), center.a);
-  let light = select(center.rgb, (2.0 * center.rgb + a.rgb + b.rgb + d.rgb + e.rgb) / 6.0, jump > 15.0);
+  let resolved = (2.0 * center.rgb + a.rgb + b.rgb + d.rgb + e.rgb) / 6.0;
+  var light = select(center.rgb, resolved, jump > 15.0);
+  if (STUDIO) {
+    // At portrait distance the lashes and flash are subpixel features.
+    // Reuse the depth-edge taps for a small reconstruction filter, fading
+    // it out as the viewer zooms close enough to resolve the strands.
+    let scale = frame.params.y;
+    var coverage = 0.;
+    for (var i = 0u; i < 2u; i++) {
+      let clip = frame.view_proj * vec4f(frame.eye[i].xyz + 10.*frame.gaze[i].xyz, 1.);
+      let pixel = (.5 + vec2f(.5,-.5)*clip.xy/clip.w) * frame.viewport.xy;
+      let offset = (p.xy-pixel) * vec2f(1.,1.58) / scale;
+      coverage = max(coverage, 1.-smoothstep(14.,25.,length(offset)));
+    }
+    light = mix(light, resolved, coverage * (1.-smoothstep(3.,8.,scale)));
+  }
   let c = srgb(tonemap(light * frame.params.x));
   // Triangular noise, strongest in the midtones; also hides 8 bit banding in the sky.
   let shift = fract(frame.camera.w * 7.13) * 512.0;

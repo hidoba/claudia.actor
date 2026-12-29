@@ -63,7 +63,23 @@ fn follicle(uv: vec2f) -> vec3f {
   var relief = 1.;
   var face = 0.;
   var lip = 0.;
+  var unfolded = 0.;
   if (STUDIO) {
+    // Sample the two nearest V10 fold levels as the lid closes. The spare
+    // eye tile holds four rows on the same texel grid as the skin atlas.
+    let side = u32(in.uv.x>.5);
+    let lidUV = in.uv*2048. - vec2f(640.+512.*f32(side),656.);
+    let d = min(lidUV,vec2f(256.,128.)-lidUV);
+    let amount = smoothstep(.16,.96,frame.sh[side+2u].w);
+    unfolded = amount*smoothstep(1.,11.,min(d.x,d.y));
+    let lod = clamp(log2(7.5/frame.params.y),0.,3.);
+    if (unfolded>.0001) {
+      let level = 3.*(1.-amount);
+      let uv = (vec2f(512.+256.*f32(side),512.+128.*floor(level))+lidUV)/1024.;
+      let a = textureSampleLevel(eye_tex,samp,uv,lod);
+      let b = textureSampleLevel(eye_tex,samp,uv+vec2f(0.,.125),lod);
+      albedo = mix(albedo,mix(a.rgb,b.rgb,fract(level)),smoothstep(1.,11.,min(d.x,d.y)));
+    }
     let shoulder = mix(vec3f(.452,.228,.167),vec3f(.567,.342,.277),
       select(smoothstep(.94,.82,in.uv.y),0.,in.uv.x < 0.));
     face = select(smoothstep(.072,.243,1.-in.uv.y),0.,in.uv.x < 0.);
@@ -88,8 +104,10 @@ fn follicle(uv: vec2f) -> vec3f {
                + vec3f(.086,.065,.082) * cheek * smoothstep(.052,.10,centre)
                - vec3f(.17,.024,.021) * orbital * smoothstep(.069,.103,centre) - .17 * jaw
                + vec3f(.22,.056,.055) * duct + vec3f(.16,-.062,-.074) * inner
-               - vec3f(.085,.15,.19) * margin - vec3f(.24,.18,.19) * upper;
+               - vec3f(.085,.15,.19) * margin - vec3f(.24,.18,.19) * upper * (1.-unfolded)
+               + vec3f(.125,.042,.078) * unfolded;
     detail.z = mix(detail.z,.69,.8*max(lid,inner));
+    detail = vec4f(mix(detail.xy,vec2f(128./255.),.58*unfolded),detail.zw);
 
     // The studio knit is procedural, leaving texture slot 9 for the
     // tileable MetaHuman micro normal, cavity and ridge channels.
@@ -125,12 +143,17 @@ fn follicle(uv: vec2f) -> vec3f {
   var skim = vec3f(0.0);
   var lit = vec3f(0.0);
   var shadow = 1.;
+  // The subject moves closer to the flash during the v10 lean. Use
+  // subject distance, so lens zoom alone never changes exposure.
+  let range = distance(frame.camera.xyz,.5*(frame.eye[0].xyz+frame.eye[1].xyz));
+  let approach = 1.-smoothstep(1280.,1460.,range);
   if (facing > 0.0) {
     // Where the sun skims the skin, every ridge shades the slope behind it.
     let ridge = smoothstep(0.0, 1.4, nl / (max(level, 0.0) + 0.08));
     shadow = sun_shadow(in.pos, ng);
     let light = mix(shadow, 1., select(0., .45 * smoothstep(.69,.78,in.uv.y), STUDIO));
     skim = frame.sun_color.rgb * (facing * light * ridge);
+    if (STUDIO) { skim *= 1.+.20*approach; }
     lit = skim * saturate(nl + 2.0 * open * open - 1.0);
   }
   // Light bounced inside a crease picks up skin color (Jimenez et al., "Practical Realtime Strategies for Accurate Indirect Occlusion").
@@ -177,8 +200,8 @@ fn follicle(uv: vec2f) -> vec3f {
     let temple = smoothstep(.029,.095,side) * smoothstep(.34,.27,in.uv.y);
     let ear = smoothstep(.262,.324,side) * smoothstep(.64,.55,in.uv.y);
     let occlusion = frame.sh[8].w * max(.43 * temple,.58 * ear) * smoothstep(.17,.22,in.uv.y) * (1.-.44 * shadow);
-    diffuse *= 1. + face * (fill - edge * vec3f(.124,.135,.149) - occlusion);
-    shine *= 1. - face * occlusion;
+    diffuse *= 1. + face * (fill + .069*approach - edge * vec3f(.124,.135,.149) - occlusion);
+    shine *= (1. - face * occlusion) * (1. - .75*unfolded);
   }
   // Half of the texture's brightness variation skips the blur in sss.wgsl, so freckles and pores stay crisp.
   // Creases are darkened after the blur, which would fill them with light again.

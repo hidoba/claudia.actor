@@ -11,7 +11,7 @@ struct Frame {
   viewport: vec4f,        // width, height, 1/width, 1/height
   eye: array<vec4f, 2>,   // viewer's left then right: center in mm, w = radius
   gaze: array<vec4f, 2>,  // unit gaze direction, w = pupil radius in mm
-  sh: array<vec4f, 9>,    // ambient irradiance, linear rgb; w of 0,1 = eyes closed 0..1; w of 8 = studio hair visible
+  sh: array<vec4f, 9>,    // ambient rgb; w of 0,1 = closure, 2,3 = studio blink, 4,5 = look up, 8 = studio hair visible
   params: vec4f,          // x = exposure, y = pixels per mm at the face, z = how far the upper lip is raised, w = gap between the lips; in mm, less when they are pushed forward
 }
 struct SceneOut {

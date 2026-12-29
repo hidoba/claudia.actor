@@ -2,10 +2,10 @@
 //! Cameras and light. Every matrix is column major, as WGSL reads it.
 const std = @import("std");
 const fit = if (types.studio) struct {
-    const focal = 3120;
+    const focal = 3801.6;
     const image_size = [2]f32{ 720, 960 };
-    // Neutral studio composition in the eye-centred coordinate system.
-    const views = [_][6]f32{.{ 0, 0, 0, 0, 39, -1240 }};
+    // V10 opening camera, in the eye-centred coordinate system.
+    const views = [_][6]f32{.{ -0.02564839, 0.15561718, 0.01771141, 1.41272, 45.7158, -1530.5236 }};
 } else @import("fit.zig");
 const types = @import("types.zig");
 
@@ -109,7 +109,9 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const sy: f32 = fit.focal / (fit.image_size[1] / 2.0);
     const sx = sy * shot.height / shot.width;
     const c = rest.apply(pivot);
-    const shift = [2]f32{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + @as(f32, if (orbit) 2 * lower else 0) };
+    // Principal point at y=500 in the 960 pixel film gate.
+    const shift_y = if (types.studio) 40.0 / 960.0 else @as(f32, if (orbit) 2 * lower else 0);
+    const shift = [2]f32{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y };
     inline for (.{ view.x, view.y, view.z, view.t }, 0..) |axis, i| {
         frame.view_proj[4 * i ..][0..4].* = .{
             zoom * sx * axis[0] + shift[0] * axis[2],
@@ -127,6 +129,7 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const sunny = @min(@max((dot(normalize(eye - pivot), sun_dir) + 0.85) / 1.25, 0), 1);
     const t: Vec = @splat(sunny * sunny * (3 - 2 * sunny));
     frame.sun_color[0..3].* = sun_color + t * (sunny_color - sun_color);
+    if (types.studio) studioFlash(frame, view);
     return view;
 }
 
@@ -155,8 +158,28 @@ const sh = if (types.studio) [9][3]f32{
     .{ 0.065, 0.038, 0.024 }, .{ 0.111, 0.090, 0.085 }, .{ 0.067, 0.054, 0.026 },
 };
 
-/// Light never changes, so this runs once. The shadow map covers the given vertices with room for him to move.
+/// The studio flash travels with the camera. Rotate its shadow projection
+/// with it, using a fixed volume enclosing the bob, shoulders and bust.
+fn studioFlash(frame: *types.Frame, view: Affine) void {
+    const local = referenceView(0).rotate(sun_dir);
+    const right = normalize(cross(.{ 0, 1, 0 }, local));
+    const direction = view.unrotate(local);
+    const x = scale(view.unrotate(right), 1.0 / 300.0);
+    const y = scale(view.unrotate(cross(local, right)), 1.0 / 360.0);
+    const z = scale(direction, -1.0 / 780.0);
+    const centre: Vec = .{ 0, -120, -40 };
+    inline for (0..3) |i| {
+        frame.sun_view_proj[4 * i ..][0..4].* = .{ x[i], y[i], z[i], 0 };
+    }
+    frame.sun_view_proj[12..16].* = .{ -dot(x, centre), -dot(y, centre), 0.5 - dot(z, centre), 1 };
+    frame.sun_dir = .{ direction[0], direction[1], direction[2], 0 };
+}
+
+/// Initialize ambient light and the fixed outdoor shadow projection.
 pub fn light(frame: *types.Frame, vertices: []const types.Vertex) void {
+    for (&frame.sh, sh) |*out, c| out.* = c ++ .{0};
+    frame.params[0] = 1;
+    if (types.studio) return studioFlash(frame, referenceView(0));
     const right = normalize(cross(.{ 0, 1, 0 }, sun_dir));
     const up = cross(sun_dir, right);
     var lo: Vec = @splat(std.math.inf(f32));
@@ -174,8 +197,6 @@ pub fn light(frame: *types.Frame, vertices: []const types.Vertex) void {
     }
     frame.sun_view_proj[12..16].* = .{ t[0], t[1], t[2], 1 };
     frame.sun_dir = .{ sun_dir[0], sun_dir[1], sun_dir[2], 0 };
-    for (&frame.sh, sh) |*out, c| out.* = c ++ .{0};
-    frame.params[0] = 1;
 }
 
 fn projectPixels(frame: *const types.Frame, p: Vec) [3]f32 {

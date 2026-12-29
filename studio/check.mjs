@@ -44,9 +44,16 @@ step();
 const rest = vertices.slice();
 const restHairs = strands.slice();
 const fixed = pose.slice();
+const flash = buffer(0).slice(36, 39);
 input[2] = .7;
 step();
 assert.deepEqual(pose, fixed, 'orbit does not move the hair');
+assert.ok(Math.abs(buffer(0)[36]-flash[0]) > .45, 'studio flash follows the camera');
+for (let i = 0; i < 3; i++) {
+  const axis = [buffer(0)[16+i],buffer(0)[20+i],buffer(0)[24+i]];
+  const dot = axis.reduce((s,x,j)=>s+x*buffer(0)[36+j],0) / Math.hypot(...axis);
+  assert.ok(Math.abs(dot - (i===2 ? -1 : 0)) < 1e-5, 'flash and shadow projection agree');
+}
 input[2] = 0;
 function force(channel) {
   input[9] = 2;
@@ -64,6 +71,11 @@ for (const [channel, sign] of [[12, 1], [13, -1]]) {
     if (rest[i] * sign < -15) opposite = Math.max(opposite, dy);
   }
   assert.ok(intended > 5 && opposite < 1, 'independent blink');
+  assert.equal(buffer(0)[sign > 0 ? 79 : 75], 1, 'blink changes the corresponding lid texture');
+}
+for (const channel of [14,15,16,17,18,19,20,21]) {
+  force(channel);
+  assert.ok(vertices.some((v,i)=>i%6<3 && Math.abs(v-rest[i])>.05), 'directional lid morph '+channel);
 }
 force(24);
 assert.ok(buffer(0).at(-1) > 10, 'open jaw');

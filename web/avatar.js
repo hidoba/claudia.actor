@@ -95,7 +95,7 @@ async function createRenderer() {
   const sources = Object.fromEntries(await fetched);
   const pipeline = ({ file, ...rest }) => {
     const code = file === 'fill' ? FILL_SHADER : sources.common + (LIT.includes(file) ? sources.lighting : '') + sources[file];
-    const constants = studio && ['skin', 'eye', 'hair'].includes(file) ? { STUDIO: 1 } : undefined;
+    const constants = studio && ['skin', 'eye', 'hair', 'post'].includes(file) ? { STUDIO: 1 } : undefined;
     const description = { label: `${file} ${rest.entry ?? 'vs'}`, code, constants, ...rest };
     inWorker('pipeline', description).catch(() => {}); // compile() reports the error
     return compile(device, description);

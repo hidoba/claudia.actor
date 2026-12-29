@@ -66,7 +66,7 @@ fn fresnel(nv: f32) -> f32 {
 fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let delta = (reflect(-v,n) - l) * (.5 * radius) + vec3f(.22,.72,0.);
   let size = .147;
-  let variance = size*size + .085 * dot(fwidth(delta),fwidth(delta));
+  let variance = size*size + .21 * dot(fwidth(delta),fwidth(delta));
   let spot = exp(-dot(delta,delta)/variance);
   let offset = delta - vec3f(-.29,.185,0.);
   let flare = exp(-dot(offset,offset)/variance);
@@ -80,7 +80,7 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let up = cross(gaze, right);
   // The MetaHuman globe is larger than the stock eye. Offset the optical
   // model in eye space without moving the eyeball mesh or the rig pivot.
-  let center = frame.eye[in.side].xyz + select(vec3f(0.), .73*right + 1.26*up + 1.1*gaze, STUDIO);
+  let center = frame.eye[in.side].xyz + select(vec3f(0.), .51*right + .39*up + 1.1*gaze, STUDIO);
   let pupil = frame.gaze[in.side].w * select(.75,.723,STUDIO);
   let radius = select(CORNEA_RADIUS,8.78,STUDIO);
   let v = normalize(frame.camera.xyz - in.pos);
@@ -126,7 +126,7 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   var irisMask = smoothstep(IRIS_RADIUS + 0.5, IRIS_RADIUS - 0.5, r);
   if (STUDIO) {
     let fill = ambient(gaze) + frame.sun_color.rgb * sunlit * saturate(dot(gaze,l)) * (.34 + .23*saturate(-at.y/irisRadius));
-    iris_light = mix(vec3f(.0115,.0165,.0095) * (.64 + .92*ambient(gaze)), iris * fill, aperture);
+    iris_light = mix(vec3f(.0115,.0165,.0095) * (.64 + .92*ambient(gaze)), iris * fill * vec3f(.94,.94,.98), aperture);
     irisMask = 1. - smoothstep(irisRadius - 1.05, irisRadius + .88, r);
     // The temple side sits in shadow. Anchor the falloff to the eye
     // sockets so that it stays put when the character looks around.
@@ -137,13 +137,18 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
     white_color *= mix(vec3f(.86,.64,.62),vec3f(1.19,1.09,1.07),nasal)
                  * mix(vec3f(.97),vec3f(.73,.59,.56),edge);
     white_color += vec3f(.036,.012,.009)*edge;
+    // The v10 studio material lifts the exposed sclera in upward and side glances.
+    let raised = smoothstep(.12,.31,frame.sh[4u+in.side].w);
+    let side = smoothstep(.32,.615,-dot(axis,v));
+    white_color *= 1. + .46*raised + vec3f(.455,.27,.31)*side;
   }
   let body = mix(white_color, iris_light, irisMask * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
   let f = fresnel(select(nv,max(.39,nv),STUDIO));
   var wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f
     + min(frame.sun_color.rgb * sunlit * ggx(n, v, l, 0.12, vec3f(F0)), vec3f(12.0));
   if (STUDIO) {
-    wet = flash(n,v,l,radius) * clear * sunlit + vec3f(.0015,.0018,.0016);
+    // At oblique angles the flash can land on the wet sclera.
+    wet = flash(n,v,l,mix(EYE_RADIUS,radius,clear)) * sunlit * .53 + vec3f(.0015,.0018,.0016);
   }
   return SceneOut(vec4f(body * (1.0 - f) + wet, 1.0), vec4f(0.0));
 }

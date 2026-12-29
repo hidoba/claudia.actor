@@ -118,6 +118,13 @@ pub const Rig = struct {
             const squint = &pose.weights[@backingInt(channel[1])];
             const brow = &pose.weights[@backingInt(channel[2])];
             brow.* = @min(highest_brow, brow.*);
+            if (types.studio) {
+                // Native gaze shapes below already carry the lids. Adding
+                // the generic blink approximation here moves them twice.
+                blink.* = @max(blink.*, s);
+                squint.* *= 1 - blink.*;
+                continue;
+            }
             pose.weights[@backingInt(channel[3])] = brow.*; // his brows go up as one
             const surprise = ease(brow.* * 2 / highest_brow - 1);
             const ride = Lids{ .blink = std.math.clamp(-1.4 * raised, -0.25, 0.35), .squint = squint.* - @min(0.4, 1.5 * @abs(raised)) };
@@ -137,6 +144,9 @@ pub const Rig = struct {
         var pose = Pose{};
         const lens = camera.position(view);
         self.aim(&pose, comfortable(anglesTo(lens)), length(lens - eye_middle));
+        // Frozen rest is the unmodified mesh used as the zero for testing
+        // individual morphs, including independent left and right blinks.
+        if (types.studio) pose.weights = @splat(0);
         self.pupil = rest_pupil;
         return pose;
     }
@@ -144,9 +154,27 @@ pub const Rig = struct {
     /// Both eyes converge on one point.
     fn aim(self: *Rig, pose: *Pose, angles: Angles, distance: f32) void {
         const point = eye_middle + camera.scale(direction(angles), distance);
-        for (types.eye_center, &self.gaze, &pose.eyes) |center, *gaze, *eye| {
+        for (types.eye_center, &self.gaze, &pose.eyes, 0..) |center, *gaze, *eye, i| {
             const at = pose.head.apply(center);
             gaze.* = camera.normalize(point - at);
+            if (types.studio) {
+                // The visual axis through the lens differs slightly from the
+                // MetaHuman bone axis. Calibrated against the opening pose.
+                const ray = pose.head.unrotate(gaze.*);
+                const yaw = std.math.atan2(ray[0], ray[2]) + @as(f32, if (i == 0) 0.0216 else 0.0289);
+                const pitch = std.math.asin(std.math.clamp(ray[1], -1, 1)) - @as(f32, if (i == 0) 0.075 else 0.107);
+                gaze.* = pose.head.rotate(direction(.{ yaw, pitch }));
+                const channels = [2][4]Channel{
+                    .{ .eyes_look_left_r, .eyes_look_right_r, .eyes_look_up_r, .eyes_look_down_r },
+                    .{ .eyes_look_left_l, .eyes_look_right_l, .eyes_look_up_l, .eyes_look_down_l },
+                };
+                const open = 1 - pose.weights[@backingInt(if (i == 0) Channel.eyes_closed_r else Channel.eyes_closed_l)];
+                for (channels[i], [4]f32{ yaw, -yaw, pitch, -pitch }) |channel, angle| {
+                    pose.weights[@backingInt(channel)] = std.math.clamp(angle * 1.08, 0, 0.52) * open;
+                }
+                const widen = &pose.weights[@backingInt(if (i == 0) Channel.upper_lid_raiser_r else Channel.upper_lid_raiser_l)];
+                widen.* *= open;
+            }
             const right = camera.normalize(camera.cross(pose.head.y, gaze.*));
             eye.* = (Affine{ .x = right, .y = camera.cross(gaze.*, right), .z = gaze.* }).carrying(center, at);
         }
@@ -170,6 +198,11 @@ pub const Rig = struct {
         set(&out, "inner_brow_raiser_r", @min(highest_brow, lift + 0.25 * @max(0, wander(0.43 * t, 18) - 0.25)));
         set(&out, "inner_brow_raiser_l", @min(highest_brow, lift + 0.25 * @max(0, wander(0.41 * t, 19) - 0.25)));
         set(&out, "brow_lowerer", 0.20 * @max(0, wander(0.37 * t, 20) - 0.25));
+        if (types.studio) {
+            set(&out, "upper_lid_raiser", 0.15);
+            set(&out, "outer_brow_raiser", 0.12 + 0.18 * raised);
+            set(&out, "inner_brow_raiser", 0.11 + 0.4 * raised);
+        }
         speak(voice, &out);
         return out;
     }

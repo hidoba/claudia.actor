@@ -122,6 +122,10 @@ def controls():
             "cheek_suck": {"mouthCheekSuck": 1},
             "dimpler": {"mouthDimple": 1},
             "eyes_closed": {"eyeBlink": 1},
+            "eyes_look_up": {"eyeLookUp": 1},
+            "eyes_look_down": {"eyeLookDown": 1},
+            "eyes_look_left": {"eyeLookLeft": 1},
+            "eyes_look_right": {"eyeLookRight": 1},
             "inner_brow_raiser": {"browRaiseIn": 1},
             "outer_brow_raiser": {"browRaiseOuter": 1},
             "lid_tightener": {"eyeLidPress": 0.46, "eyeSquintInner": 0.32},
@@ -493,6 +497,17 @@ def textures(w, micro):
     white = rgb("cycles171/T_EyeSclera_D", 1024)[256:768, 256:768]
     veins = white - gaussian_filter(white, (3, 3, 0))
     eye[512:, :512] = np.clip(white + 0.95 * veins, 0, 1) ** 2.2 * [0.78, 0.85, 1.02]
+    # V10 unfolds the lid pigment during a blink. Its complete variation
+    # fits in the spare quadrant at native resolution. Two 256 x 128
+    # patches per row, from closed to open, aligned with the face UVs.
+    for row, name in enumerate(("Skin163", "Skin167_B2", "Skin167_B4", "Skin167_B6")):
+        with Image.open(w / "studio174" / (name + ".png")) as im:
+            if im.size != (2048, 2048):
+                raise ValueError(f"{name} must be the 2048 studio atlas")
+            for side, x0 in enumerate((640, 1152)):
+                patch = im.crop((x0, 656, x0 + 256, 784)).convert("RGB")
+                u, v = 512 + side * 256, 512 + row * 128
+                eye[v:v+128, u:u+256] = (np.asarray(patch, np.float32) / 255) ** 2.2
     save("eye", encode(eye), 98)
 
 

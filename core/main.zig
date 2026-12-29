@@ -128,13 +128,18 @@ const Avatar = struct {
         self.deform.run(&pose, self.vertices);
         if (types.studio) self.groom.update(pose.head, if (in.freeze != 0) 0 else dt);
         self.hair.update(self.vertices[0..self.skin_len], self.strands);
-        for (types.eye_center, self.rig.gaze, &frame.eye, &frame.gaze, frame.sh[0..2], [2][2]types.Channel{ .{ .eyes_closed_r, .lid_tightener_r }, .{ .eyes_closed_l, .lid_tightener_l } }) |center, gaze, *eye, *out, *sh, lids| {
+        for (types.eye_center, self.rig.gaze, &frame.eye, &frame.gaze, frame.sh[0..2], [2][2]types.Channel{ .{ .eyes_closed_r, .lid_tightener_r }, .{ .eyes_closed_l, .lid_tightener_l } }, 0..) |center, gaze, *eye, *out, *sh, lids, i| {
             const at = pose.head.apply(center);
             eye.* = .{ at[0], at[1], at[2], types.eye_radius };
             out.* = .{ gaze[0], gaze[1], gaze[2], self.rig.pupil };
             // A quick blink is half blink, half squint. Below 0.35 the lids are only narrowed.
             const shut = pose.weights[@backingInt(lids[0])] + 0.5 * pose.weights[@backingInt(lids[1])];
             sh[3] = std.math.clamp((shut - 0.35) / 0.55, 0, 1);
+            // Separate closure from squint for the studio fold textures.
+            if (types.studio) {
+                frame.sh[i + 2][3] = pose.weights[@backingInt(lids[0])];
+                frame.sh[i + 4][3] = pose.weights[@backingInt(if (i == 0) types.Channel.eyes_look_up_r else types.Channel.eyes_look_up_l)];
+            }
         }
         frame.camera[3] = @floatCast(@mod(self.rig.time, 4096));
         const lower: camera.Vec, const upper: camera.Vec = .{ self.vertices[self.lips[0]].pos, self.vertices[self.lips[1]].pos };

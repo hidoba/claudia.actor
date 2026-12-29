@@ -12,6 +12,7 @@ struct Varyings {
 }
 
 const FUZZ = 0.0;
+const BROW = 1.0;
 const LASH = 2.0;
 const SHUT_LASH = 4.0;
 
@@ -46,8 +47,9 @@ const SHUT_LASH = 4.0;
   }
   let lash = STUDIO && look.w == LASH;
   // Extra coverage near the lash roots, tapering into separate fine tips.
-  let spread = mix(1.37,1.25,smoothstep(2.,6.,f32(k))) + .33*smoothstep(50.,76.,hair[first+1u].w);
-  let radius = floor(p.w) * 0.001 * frame.params.y * select(1.,spread,lash);
+  let spread = mix(1.08,.94,smoothstep(2.,6.,f32(k)));
+  let brow = STUDIO && look.w == BROW;
+  let radius = floor(p.w) * 0.001 * frame.params.y * select(select(1.,1.14,brow),spread,lash);
   // The original portrait only needs fuzz along the outline. The root decides for the whole hair.
   let slant = abs(dot(up, normalize(frame.camera.xyz - hair[first].xyz)));
   var opacity = select(1.0, smoothstep(0.2, 0.1, slant), look.w == FUZZ);
@@ -57,8 +59,15 @@ const SHUT_LASH = 4.0;
   var sky = color * mix(fill, vec3f(dot(fill, vec3f(0.3, 0.5, 0.2))), 0.7);
   if (STUDIO && look.w != FUZZ) {
     // Let skin show through the thinner, more isolated hairs.
-    opacity *= select(.86,1.,lash);
-    sky += select(vec3f(.49),vec3f(.73,.94,.46),lash) * color;
+    opacity *= select(.94,.88,lash);
+    if (lash) {
+      // The outside fan has more overlapping strands. Reduce coverage
+      // there, using the root so the tip keeps its taper through a blink.
+      let axis = normalize(frame.eye[1].xyz-frame.eye[0].xyz);
+      let root = hair[first].xyz - .5*(frame.eye[0].xyz+frame.eye[1].xyz);
+      opacity *= 1.-.25*smoothstep(35.,45.,abs(dot(root,axis)));
+    }
+    sky += select(vec3f(.44),vec3f(1.19,1.32,.93),lash) * color;
   }
   if (STUDIO && look.w == FUZZ) {
     // Translucent hairs also catch the flash over the face. Keep the
@@ -73,8 +82,11 @@ const SHUT_LASH = 4.0;
 
   var bleed = select(vec4f(0.0), vec4f(fill * vec3f(0.13, 0.03, 0.015) * saturate(dot(up, to_eye)), 8.0 * radius), look.w == SHUT_LASH);
   // Fade a narrow contact shadow into the lit skin between lash roots.
-  if (lash) { bleed.a = 4.1 * radius * (1.-smoothstep(2.,5.,f32(k))); }
-  let from_middle = (f32(v & 1u) * 2.0 - 1.0) * (radius + 0.5 + bleed.a);
+  if (lash) { bleed.a = 4.4 * radius * (1.-smoothstep(2.,5.,f32(k))); }
+  // Integrate the narrow ribbons over a soft pixel footprint at portrait
+  // distance. Preserve their energy and leave the rest of the face sharp.
+  if (lash || brow) { bleed.r = .35*(1.-smoothstep(3.,9.,frame.params.y)); }
+  let from_middle = (f32(v & 1u) * 2.0 - 1.0) * (radius + 0.5 + bleed.a + select(0.,bleed.r,STUDIO));
   let pos = p.xyz + normalize(cross(t, to_eye)) * (from_middle / frame.params.y);
   var clip = frame.view_proj * vec4f(pos, 1.0);
   if (opacity == 0.0) { clip = vec4f(0.0, 0.0, -1.0, 1.0); }
@@ -90,11 +102,13 @@ fn lobe(x: f32, width: f32) -> f32 {
   // Share of the pixel that the hair covers, so hairs thinner than a pixel fade out evenly. The limits matter on partly covered pixels,
   // where multisampling evaluates the inputs a little outside the ribbon.
   let from_middle = abs(in.pos_side.w);
-  let alpha = saturate(min(in.sky.a + 0.5 - from_middle, 2.0 * in.sky.a)) * saturate(in.sun.a);
+  let halfPixel = .5 + select(0.,in.bleed.r,STUDIO);
+  let alpha = saturate(min(in.sky.a + halfPixel - from_middle, 2.0 * in.sky.a)/(2.*halfPixel)) * saturate(in.sun.a);
   let shaded = 0.4 * saturate(in.sun.a) * min(in.bleed.a, 1.0) * saturate((in.sky.a + 0.5 + in.bleed.a - from_middle) / (in.bleed.a + 0.5));
   let side = min(from_middle / max(in.sky.a, 0.5), 1.0);
   let round = 0.45 + 0.7 * sqrt(1.0 - side * side);
   let occlude = select(max(alpha, shaded), 0., STUDIO);
   let coverage = alpha + select(0., .135*shaded*(1.-alpha), STUDIO);
-  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - in.bleed.rgb) * alpha, coverage), vec4f(0.0, 0.0, 0.0, occlude));
+  let tint = select(in.bleed.rgb,vec3f(0.),STUDIO);
+  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - tint) * alpha, coverage), vec4f(0.0, 0.0, 0.0, occlude));
 }
