@@ -79,12 +79,17 @@ fn follicle(uv: vec2f) -> vec3f {
     // The tear ducts also have separate UV islands above the scalp.
     let duct = 1. - smoothstep(.005,.017,distance(vec2f(centre,in.uv.y),vec2f(.079,.382)));
     let inner = 1. - smoothstep(.009,.025,distance(vec2f(centre,in.uv.y),vec2f(.476,.125)));
+    let lid = 1. - smoothstep(.036,.065,length((vec2f(centre,in.uv.y)-vec2f(.121,.379))*vec2f(1.,2.8)));
+    let margin = lid * (1.-smoothstep(.004,.016,abs(in.uv.y-.378)));
+    let upper = lid * (1.-smoothstep(.375,.382,in.uv.y)) * smoothstep(.35,.368,in.uv.y);
     let jaw = smoothstep(.663,.724,in.uv.y) * smoothstep(.80,.74,in.uv.y);
     let tip = 1. - smoothstep(.008,.028,distance(vec2f(centre,in.uv.y),vec2f(0.,.471)));
     albedo *= 1. + vec3f(.18,.10,.14) * forehead + vec3f(.18,.16,.18) * nose + .122 * tip
                + vec3f(.086,.065,.082) * cheek * smoothstep(.052,.10,centre)
                - vec3f(.17,.024,.021) * orbital * smoothstep(.069,.103,centre) - .17 * jaw
-               + vec3f(.25,.056,.055) * duct + vec3f(.16,-.062,-.074) * inner;
+               + vec3f(.22,.056,.055) * duct + vec3f(.16,-.062,-.074) * inner
+               - vec3f(.085,.15,.19) * margin - vec3f(.24,.18,.19) * upper;
+    detail.z = mix(detail.z,.69,.8*max(lid,inner));
 
     // The studio knit is procedural, leaving texture slot 9 for the
     // tileable MetaHuman micro normal, cavity and ridge channels.

@@ -111,7 +111,7 @@ async function createRenderer() {
   // Occlude the scattered skin light *after* diffusion at fine hair edges.
   // Scene alpha is the gain that fs_v applies when recombining the skin.
   const fibre = studio ? { format: HDR, blend: { color: over, alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' } } } : blended;
-  const tear = { targets: [{ format: HDR, blend: { color: over, alpha: over } }, blended],
+  const tear = { targets: [studio ? fibre : { format: HDR, blend: { color: over, alpha: over } }, blended],
     depthStencil: { ...depthStencil, depthWriteEnabled: false } };
   const screen = { layouts: [sceneLayout, pairLayout], targets: [{ format: HDR }] };
   const compiled = Promise.all([
@@ -223,10 +223,13 @@ async function createRenderer() {
     pass.setPipeline(background);
     pass.draw(3);
     drawParts(pass, opaque);
+    // The studio lid shadow must stay behind the lashes. Blending it
+    // over a hair would restore the scattered light under the strand.
+    if (studio) drawParts(pass, tears);
     groom?.draw(pass);
     pass.setPipeline(hair);
     pass.draw(14, strandCount);
-    drawParts(pass, tears);
+    if (!studio) drawParts(pass, tears);
   };
   const drawScreen = (pipeline, pair) => pass => {
     pass.setPipeline(pipeline);

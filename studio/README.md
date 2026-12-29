@@ -42,6 +42,12 @@ The packer checks native neutral and independent blink poses against the exporte
 
 The WebAssembly test checks the draw ranges, finite vertex and strand data, independent blinks, jaw opening, live head motion and restoration of the rest pose. No camera or microphone access is needed for these checks.
 
+## Eyes
+
+The studio eye atlas uses the original `cycles171/T_Iris_B_M.png` fibre mask and `cycles171/T_EyeSclera_D.png` sclera. Regenerate the private texture pack when upgrading from the previous eye shader. The iris, pupil and flash reflection follow the cornea in real time. The calibration applies to the studio camera and lighting. Off-axis refraction and soft shadows are approximations.
+
+The lid occlusion and tear film follow the original animated meshes. The inner corner samples its rest position and the lower waterline uses the artist's U coordinate. Their highlights fade with each lid independently. Studio lashes draw over this film, with a soft contact shadow at the roots.
+
 ## Skin and hair rendering
 
 The Lip174 atlas repairs the transition from the philtrum to the upper lip. The packer applies the lip color once in linear light and feathers it into the skin. Rebuild the private texture pack and site together when upgrading from the older studio167 atlas. The shader uses the lip mask for surface relief only.

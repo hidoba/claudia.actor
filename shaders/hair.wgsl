@@ -12,6 +12,7 @@ struct Varyings {
 }
 
 const FUZZ = 0.0;
+const LASH = 2.0;
 const SHUT_LASH = 4.0;
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
@@ -43,7 +44,10 @@ const SHUT_LASH = 4.0;
   if (STUDIO) {
     sun = frame.sun_color.rgb * day * (color * wrap * .66 + mirror * .62 + inside * .6);
   }
-  let radius = floor(p.w) * 0.001 * frame.params.y;
+  let lash = STUDIO && look.w == LASH;
+  // Extra coverage near the lash roots, tapering into separate fine tips.
+  let spread = mix(1.37,1.25,smoothstep(2.,6.,f32(k))) + .33*smoothstep(50.,76.,hair[first+1u].w);
+  let radius = floor(p.w) * 0.001 * frame.params.y * select(1.,spread,lash);
   // The original portrait only needs fuzz along the outline. The root decides for the whole hair.
   let slant = abs(dot(up, normalize(frame.camera.xyz - hair[first].xyz)));
   var opacity = select(1.0, smoothstep(0.2, 0.1, slant), look.w == FUZZ);
@@ -53,8 +57,8 @@ const SHUT_LASH = 4.0;
   var sky = color * mix(fill, vec3f(dot(fill, vec3f(0.3, 0.5, 0.2))), 0.7);
   if (STUDIO && look.w != FUZZ) {
     // Let skin show through the thinner, more isolated hairs.
-    opacity *= .86;
-    sky += .49 * color;
+    opacity *= select(.86,1.,lash);
+    sky += select(vec3f(.49),vec3f(.73,.94,.46),lash) * color;
   }
   if (STUDIO && look.w == FUZZ) {
     // Translucent hairs also catch the flash over the face. Keep the
@@ -67,7 +71,9 @@ const SHUT_LASH = 4.0;
     opacity = (.17 + .53 * smoothstep(2.,9.,frame.params.y)) * (.69 + .31 * rim);
   }
 
-  let bleed = select(vec4f(0.0), vec4f(fill * vec3f(0.13, 0.03, 0.015) * saturate(dot(up, to_eye)), 8.0 * radius), look.w == SHUT_LASH);
+  var bleed = select(vec4f(0.0), vec4f(fill * vec3f(0.13, 0.03, 0.015) * saturate(dot(up, to_eye)), 8.0 * radius), look.w == SHUT_LASH);
+  // Fade a narrow contact shadow into the lit skin between lash roots.
+  if (lash) { bleed.a = 4.1 * radius * (1.-smoothstep(2.,5.,f32(k))); }
   let from_middle = (f32(v & 1u) * 2.0 - 1.0) * (radius + 0.5 + bleed.a);
   let pos = p.xyz + normalize(cross(t, to_eye)) * (from_middle / frame.params.y);
   var clip = frame.view_proj * vec4f(pos, 1.0);
@@ -89,5 +95,6 @@ fn lobe(x: f32, width: f32) -> f32 {
   let side = min(from_middle / max(in.sky.a, 0.5), 1.0);
   let round = 0.45 + 0.7 * sqrt(1.0 - side * side);
   let occlude = select(max(alpha, shaded), 0., STUDIO);
-  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - in.bleed.rgb) * alpha, alpha), vec4f(0.0, 0.0, 0.0, occlude));
+  let coverage = alpha + select(0., .135*shaded*(1.-alpha), STUDIO);
+  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - in.bleed.rgb) * alpha, coverage), vec4f(0.0, 0.0, 0.0, occlude));
 }

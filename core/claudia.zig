@@ -35,6 +35,12 @@ const Reader = struct {
             v.* = self.take(types.Vertex, 1)[0];
             s.* = self.take(types.Static, 1)[0];
             w.* = self.take(f32, 1)[0];
+            // Studio waterline uses U across the film and two undeformed
+            // coordinates along the lid. Reuse its spare V and AO channels.
+            if (material == .tear and s.aux == 7) {
+                s.ao = v.pos[0];
+                s.uv[1] = v.pos[1];
+            }
         }
         for (indices, self.take(u16, indices.len)) |*idx, value| idx.* = value;
         for (shapes) |*m| {

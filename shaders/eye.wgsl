@@ -8,6 +8,7 @@ struct Varyings {
   @location(2) uv: vec2f,
   @location(3) @interpolate(flat) side: u32,
   @location(4) @interpolate(flat) kind: u32,
+  @location(5) rest_x: f32,
 }
 
 // mm along the gaze from the eye center. The cornea is a tighter sphere set into the eyeball.
@@ -33,10 +34,9 @@ const FLESH = 2u;
   let kind = u32(ao_aux.y + 0.5);
   var p = pos;
   if (STUDIO && kind == 5u) {
-    // Keep the lid shadow above the rendered globe. At the top of the
-    // iris the fitted sheet can otherwise intersect it and cut the shade off.
-    let d = pos - frame.eye[side].xyz;
-    p += normalize(d) * (.44 * smoothstep(.44,.19,abs(uv.x-.5)));
+    // Clear the moving cornea along the view ray so the sheet still
+    // projects exactly onto its lid edges in oblique views.
+    p += normalize(frame.camera.xyz - p) * (1.1 * (1. - smoothstep(.24,.47,abs(uv.x-.5))));
   }
   if (kind == SHADE) { // lay the sheet onto the eye, wherever it looks
     let d = normalize(pos - frame.eye[side].xyz);
@@ -44,7 +44,7 @@ const FLESH = 2u;
     let q = CORNEA_RADIUS * CORNEA_RADIUS - CORNEA_CENTER * CORNEA_CENTER * (1.0 - c * c);
     p = frame.eye[side].xyz + d * (max(EYE_RADIUS, CORNEA_CENTER * c + sqrt(q)) + 0.08);
   }
-  return Varyings(frame.view_proj * vec4f(p, 1.0), p, normal, uv, side, kind);
+  return Varyings(frame.view_proj * vec4f(p, 1.0), p, normal, uv, side, kind, ao_aux.x);
 }
 
 // `at` runs from -1 to 1 across a tile, y up. `size` = tile size in mm on the surface, which picks the mip level, `sharpen` levels finer.
@@ -61,28 +61,46 @@ fn fresnel(nv: f32) -> f32 {
   return F0 + (1.0 - F0) * pow(1.0 - nv, 5.0);
 }
 
+// Compact studio flash reflected by the corneal dome. Filter its angular
+// extent over a pixel to retain the catchlight at portrait distance.
+fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
+  let delta = (reflect(-v,n) - l) * (.5 * radius) + vec3f(.22,.72,0.);
+  let size = .147;
+  let variance = size*size + .085 * dot(fwidth(delta),fwidth(delta));
+  let spot = exp(-dot(delta,delta)/variance);
+  let offset = delta - vec3f(-.29,.185,0.);
+  let flare = exp(-dot(offset,offset)/variance);
+  return vec3f(.93,.99,1.) * ((9.5*spot + 6.5*flare)*size*size/variance + .041*exp(-dot(delta,delta)*2.1));
+}
+
 @fragment fn fs(in: Varyings) -> SceneOut {
-  let center = frame.eye[in.side].xyz;
   let gaze = frame.gaze[in.side].xyz;
-  let pupil = frame.gaze[in.side].w * 0.75; // the cornea magnifies
+  let axis = normalize(frame.eye[1].xyz - frame.eye[0].xyz);
+  let right = select(normalize(cross(vec3f(0.,1.,0.),gaze)), normalize(axis - dot(axis,gaze)*gaze), STUDIO);
+  let up = cross(gaze, right);
+  // The MetaHuman globe is larger than the stock eye. Offset the optical
+  // model in eye space without moving the eyeball mesh or the rig pivot.
+  let center = frame.eye[in.side].xyz + select(vec3f(0.), .73*right + 1.26*up + 1.1*gaze, STUDIO);
+  let pupil = frame.gaze[in.side].w * select(.75,.723,STUDIO);
+  let radius = select(CORNEA_RADIUS,8.78,STUDIO);
   let v = normalize(frame.camera.xyz - in.pos);
+  let oblique = 1.-saturate(dot(gaze,v));
+  let irisRadius = select(IRIS_RADIUS,6.38-.65*oblique,STUDIO);
   let l = frame.sun_dir.xyz;
 
   // Where the view ray enters the cornea sphere.
   let p = in.pos - center;
   let o = p - gaze * CORNEA_CENTER;
   let b = dot(o, v);
-  let reach = b * b - dot(o, o) + CORNEA_RADIUS * CORNEA_RADIUS;
+  let reach = b * b - dot(o, o) + radius * radius;
   let hit = o + v * (sqrt(max(reach, 0.0)) - b);
   let height = dot(hit, gaze) + CORNEA_CENTER;
   let clear = select(0.0, smoothstep(LIMBUS - 0.55, LIMBUS + 0.35, height), reach > 0.0);
 
-  let n_white = normalize(p);
-  let n = normalize(mix(n_white, hit / CORNEA_RADIUS, clear));
+  let n_white = normalize(in.pos - frame.eye[in.side].xyz);
+  let n = normalize(mix(n_white, hit / radius, clear));
   let nv = saturate(dot(n, v));
 
-  let right = normalize(cross(vec3f(0.0, 1.0, 0.0), gaze));
-  let up = cross(gaze, right);
   let sunlit = sun_shadow(in.pos, n_white);
 
   let q = vec2f(dot(n_white, right) * (f32(in.side) * 2.0 - 1.0), dot(n_white, up));
@@ -90,34 +108,42 @@ fn fresnel(nv: f32) -> f32 {
   let white_light = white * (ambient(n_white) + frame.sun_color.rgb * (sunlit * saturate(dot(n_white, l) * 0.7 + 0.3) * 0.8));
 
   // Iris, seen through the cornea. The pupil squeezes the baked pattern outward.
-  let bent = refract(-v, hit / CORNEA_RADIUS, 1.0 / 1.336);
+  let bent = refract(-v, hit / radius, 1.0 / 1.336);
   let enter = hit + gaze * CORNEA_CENTER;
   let deep = enter + bent * ((IRIS - height) / min(dot(bent, gaze), -0.1));
   let at = vec2f(dot(deep, right), dot(deep, up));
   let r = length(at);
-  let baked = max(PUPIL + (r - pupil) * (IRIS_RADIUS - PUPIL) / (IRIS_RADIUS - pupil), 0.0);
-  let iris = tile(vec2f(f32(in.side), 0.0), at * (baked / max(r, 0.01) / IRIS_TILE), 2.0 * IRIS_TILE, 0.6) * smoothstep(pupil - 0.2, pupil + 0.15, r);
+  let inner = select(PUPIL,1.93,STUDIO);
+  let baked = max(inner + (r - pupil) * (irisRadius - inner) / (irisRadius - pupil), 0.0);
+  let iris = tile(vec2f(f32(in.side), 0.0), at * (baked / max(r, 0.01) / IRIS_TILE), 2.0 * IRIS_TILE, select(.6,-.15,STUDIO));
+  let aperture = smoothstep(pupil - 0.2, pupil + 0.15, r);
   // The cornea focuses the sun onto the far side of the iris.
   let across = vec2f(dot(l, right), dot(l, up));
   let caustic = smoothstep(-0.2, 1.0, dot(at, -across) / IRIS_RADIUS) * 2.5 * saturate(dot(gaze, l) + 0.35);
-  let iris_light = iris * (ambient(gaze) + frame.sun_color.rgb * (sunlit * (0.25 * saturate(dot(gaze, l)) + caustic)));
+  var iris_light = iris * aperture * (ambient(gaze) + frame.sun_color.rgb * (sunlit * (0.25 * saturate(dot(gaze, l)) + caustic)));
 
   var white_color = white_light;
+  var irisMask = smoothstep(IRIS_RADIUS + 0.5, IRIS_RADIUS - 0.5, r);
   if (STUDIO) {
+    let fill = ambient(gaze) + frame.sun_color.rgb * sunlit * saturate(dot(gaze,l)) * (.34 + .23*saturate(-at.y/irisRadius));
+    iris_light = mix(vec3f(.0115,.0165,.0095) * (.64 + .92*ambient(gaze)), iris * fill, aperture);
+    irisMask = 1. - smoothstep(irisRadius - 1.05, irisRadius + .88, r);
     // The temple side sits in shadow. Anchor the falloff to the eye
     // sockets so that it stays put when the character looks around.
     let inward = normalize(frame.eye[1u-in.side].xyz - center);
-    let nasal = smoothstep(-.7,.58,dot(n_white,inward));
-    white_color *= mix(vec3f(.46,.29,.26),vec3f(.89,.88,.86),smoothstep(.08,.87,nv))
-                 * mix(vec3f(.84,.72,.69),vec3f(1.23,1.05,1.03),nasal);
+    let nasal = smoothstep(-.52,.62,dot(n_white,inward));
+    let facing = saturate(dot(n_white,v));
+    let edge = 1.-smoothstep(.26,.86,facing);
+    white_color *= mix(vec3f(.86,.64,.62),vec3f(1.19,1.09,1.07),nasal)
+                 * mix(vec3f(.97),vec3f(.73,.59,.56),edge);
+    white_color += vec3f(.036,.012,.009)*edge;
   }
-  let body = mix(white_color, iris_light, smoothstep(IRIS_RADIUS + 0.5, IRIS_RADIUS - 0.5, r) * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
-  let f = fresnel(nv);
+  let body = mix(white_color, iris_light, irisMask * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
+  let f = fresnel(select(nv,max(.39,nv),STUDIO));
   var wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f
     + min(frame.sun_color.rgb * sunlit * ggx(n, v, l, 0.12, vec3f(F0)), vec3f(12.0));
   if (STUDIO) {
-    wet = mirrored(reflect(-v, n), mix(EYE_RADIUS,CORNEA_RADIUS,clear))*f*.75
-        + min(frame.sun_color.rgb*sunlit*ggx(n,v,l,.16,vec3f(.009)),vec3f(1.));
+    wet = flash(n,v,l,radius) * clear * sunlit + vec3f(.0015,.0018,.0016);
   }
   return SceneOut(vec4f(body * (1.0 - f) + wet, 1.0), vec4f(0.0));
 }
@@ -127,15 +153,83 @@ fn shade(mm: f32, along: f32) -> f32 {
   return pow(saturate(mm / 5.0), 1.5) * (0.5 + 0.5 * smoothstep(0.0, 0.28, along));
 }
 
-// Premultiplied, on both targets: whatever covers the eye also covers the skin light behind it.
+// Claudia's studio tear film. The four curved wet patches share a local
+// coordinate system with the sculpted inner corner on each side.
+fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
+  let side = in.side == 1u;
+  let s = select(-1.,1.,side);
+  let rest = vec2f(in.rest_x+1.,in.uv.y);
+  let origin = select(vec2f(-19.01,-5.25),vec2f(20.74,-4.67),side);
+  let view = normalize(frame.camera.xyz-in.pos);
+  let h = normalize(view+frame.sun_dir.xyz);
+  let axis = normalize(frame.eye[1].xyz-frame.eye[0].xyz);
+  let slope = vec2f(s*dot(h,axis),h.y)/max(.37,h.z);
+  var p = (rest-origin)*vec2f(s,1.);
+  p += vec2f(.024*sin(6.7*p.x+10.2*p.y+s),.029*sin(7.9*p.x)+.015*sin(18.7*p.y));
+  let patches = array(vec4f(-.8,-.01,1.35,.90),vec4f(.46,-.135,1.26,.91),
+                      vec4f(-.26,1.19,.99,.88),vec4f(1.62,.03,.85,.78));
+  let lobes = array(vec3f(.145,.08,.53),vec3f(.08,.18,1.15),vec3f(.28,.11,.72),vec3f(.18,.04,.62));
+  var light = 0.;
+  for (var i=0u;i<4u;i++) {
+    let local = (p-patches[i].xy)/patches[i].zw;
+    let delta = local+lobes[i].xy-slope;
+    let blur = .29 * footprint.xy/patches[i].zw;
+    let variance = vec2f(.251*.251,.219*.219)+blur*blur;
+    let response = exp(-dot(delta/variance,delta))*.251*.219*inverseSqrt(variance.x*variance.y);
+    light += response*lobes[i].z*(1.-smoothstep(.33,1.58,dot(local,local)));
+  }
+  let sparkle = .75+.21*sin(14.4*p.x+5.7*p.y)*sin(11.*p.y-s)+.11*sin(p.y*6.4+p.x*8.);
+  let bed = p*vec2f(.68,1.67);
+  let fold = (p-vec2f(1.47,.72))/vec2f(.26,.64);
+  let arc = fold.x+.42*fold.y*fold.y-slope.x;
+  let petal = (p-vec2f(.94,1.22))*vec2f(2.75,3.8)-slope;
+  let bulb = (p-vec2f(.68,.53))*vec2f(.48,.83);
+  var corner = light*vec3f(1.,.85,.77)*sparkle*select(.43,.88,side);
+  corner += vec3f(.119,.032,.019)*exp(-dot(bed,bed)) + vec3f(.084,.051,.041)*exp(-arc*arc-fold.y*fold.y);
+  corner += vec3f(.24,.18,.16)*exp(-dot(petal,petal));
+  corner *= 1.-.33*smoothstep(.22,.74,abs(slope.x));
+  corner += vec3f(.081,.022,.015)*exp(-dot(bulb,bulb))*(.78+.21*sparkle);
+
+  // The lower strip has its own U range on each side. Filter the thin
+  // moving return to preserve energy when it is narrower than one pixel.
+  let span = select(.0281,.0317,side);
+  let band = (in.uv.x-select(.13354,.38305,side))/span;
+  let along = abs(rest.x-1.61);
+  let t = along-31.45;
+  let edge = smoothstep(20.3,23.5,along)*(1.-smoothstep(40.9,45.1,along));
+  let waves = sin(vec4f(1.79,4.63,7.13,.83)*t+vec4f(.44,1.2,-2.16,-.51)*s);
+  let curve = .069*t+.047*waves.x+.023*waves.y;
+  let focus = exp(-pow(abs((curve-slope.x)/.237),2.));
+  let v = band-.60+.042*waves.w+.018*waves.x+.015*waves.y-.14*(slope.y-.12);
+  let blur = .33*footprint.z/span;
+  let width = sqrt(.098*.098+blur*blur);
+  let rim = .098/width*exp(-v*v/(width*width));
+  let broken = saturate(.64+.25*waves.w+.23*waves.x+.17*waves.y+.12*waves.z);
+  let center = t+select(.48,.36,side)-10.6*slope.x;
+  let bead = exp(-center*center/.102-slope.x*slope.x/.17);
+  let film = edge*(rim*((.096+.93*focus)*broken+1.48*bead)+.045*exp(-v*v/.10));
+  return smoothstep(.08,.71,h.z)*(.83*corner+vec3f(.81,.8,.8)*film);
+}
+
+// Additive water film and premultiplied lid occlusion.
 @fragment fn fs_tear(in: Varyings) -> SceneOut {
+  let footprint = fwidth(vec3f(in.rest_x,in.uv.yx));
+  if (STUDIO && in.kind == 7u) {
+    let open = 1. - frame.sh[in.side].w;
+    return SceneOut(vec4f(meniscus(in,footprint)*open,0.),vec4f(0.));
+  }
   if (in.kind == 5u) {
     // The studio occlusion sheet already moves with both lids. v is
     // distance between the lid edges and u runs from temple to tear duct.
-    let top = 1. - smoothstep(.01,.52,in.uv.y);
-    let corner = smoothstep(.18,.465,abs(in.uv.x-.5));
-    let dark = saturate(.62*top + .52*corner + .18*smoothstep(.68,1.,in.uv.y)) * (1.-frame.sh[in.side].w);
-    return SceneOut(vec4f(vec3f(.051,.026,.025)*dark,dark),vec4f(vec3f(0.),dark));
+    let top = 1. - smoothstep(-.05,.42,in.uv.y);
+    let outer = 1. - smoothstep(.16,.42,in.uv.x);
+    let inner = smoothstep(.65,.855,in.uv.x);
+    let edge = smoothstep(-.04,.08,in.uv.y)*(1.-smoothstep(.85,1.,in.uv.y));
+    let dark = saturate(.54*top + .72*outer + .46*inner) * edge * (1.-frame.sh[in.side].w);
+    // Warm reflected light from the inner lid keeps the wet corner
+    // translucent where the upper and lower folds come together.
+    let bounce = mix(vec3f(.03,.026,.018),vec3f(.33,.096,.091),inner);
+    return SceneOut(vec4f(bounce*dark,dark),vec4f(0.));
   }
   if (in.kind == SHADE) {
     let dark = 1.0 - shade(in.uv.y, in.uv.x);
@@ -153,6 +247,6 @@ fn shade(mm: f32, along: f32) -> f32 {
     let color = vec3f(0.36, 0.26, 0.27) * ambient(n) * (0.4 + 0.6 * smoothstep(0.0, 0.3, in.uv.x)) + gloss * 0.05;
     return SceneOut(vec4f(color * cover, cover), vec4f(vec3f(0.0), cover));
   }
-  let film = open * select(smoothstep(0.0, 0.3, in.uv.y), .7, in.kind == 7u);
+  let film = open * smoothstep(0.0, 0.3, in.uv.y);
   return SceneOut(vec4f(gloss * film * in.uv.x, 0.12 * film), vec4f(vec3f(0.0), 0.12 * film));
 }

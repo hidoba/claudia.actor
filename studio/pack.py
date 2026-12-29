@@ -477,26 +477,23 @@ def textures(w, micro):
     save("skin-micro-z", relief[:, :, 0])
     save("skin-micro-w", relief[:, :, 1])
     save("enamel", rgb("cycles171/T_EnamelStudio169", 1024))
-    # Super Real's refractive eyes expect a 2x2 atlas. Preserve the studio
-    # blue tint and the scleral veins, with a soft dark limbus.
+    # Keep the 2x2 eye atlas. The MetaHuman B mask carries the radial
+    # fibres in red and the secondary pattern in green. No flash or pupil
+    # is painted on the iris, so both can respond to the live rig.
     eye = np.zeros((1024, 1024, 3), np.float32)
     y, x = (np.indices((512, 512), dtype=np.float32) - 255.5) / 256
     r = np.hypot(x, y)
-    src = rgb("cycles171/T_Iris001_01_D", 512) ** 2.2
-    light = src @ np.array([0.213, 0.715, 0.072])
-    iris = light[:, :, None] * [0.85, 1.55, 2.68] + [0.021, 0.028, 0.034]
-    iris *= (1 - 0.7 * smooth(0.71, 0.91, r))[:, :, None]
+    pattern = rgb("cycles171/T_Iris_B_M", 512)
+    fibre = (pattern[:, :, 0] - 0.44) * 1.48 + (pattern[:, :, 1] - 0.74) * 0.58
+    density = (0.76 + 0.24 * smooth(0.24, 0.54, r)) * (1 + fibre)
+    density *= 1 - 0.63 * smooth(0.67, 0.88, r)
+    iris = density[:, :, None] * [0.094, 0.136, 0.188]
     eye[:512, :512] = iris
     eye[:512, 512:] = iris[:, ::-1]
-    eye[512:, :512] = rgb("cycles171/T_EyeSclera_D", 1024)[256:768, 256:768] ** 2.2 * [
-        0.78,
-        0.85,
-        1.02,
-    ]
-    eye[512:, 512:] = (
-        0.006 + 0.47 * np.exp(-((x / 0.043) ** 2 + ((y + 0.14) / 0.052) ** 2))
-    )[:, :, None]
-    save("eye", encode(eye))
+    white = rgb("cycles171/T_EyeSclera_D", 1024)[256:768, 256:768]
+    veins = white - gaussian_filter(white, (3, 3, 0))
+    eye[512:, :512] = np.clip(white + 0.95 * veins, 0, 1) ** 2.2 * [0.78, 0.85, 1.02]
+    save("eye", encode(eye), 98)
 
 
 if __name__ == "__main__":
