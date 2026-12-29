@@ -1,6 +1,6 @@
 #!/bin/sh
 # Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
-# Publishes a finished build. Usage: publish.sh <staged folder> <site folder>
+# Publishes a finished build. Usage: publish.sh <staged folder> <site folder> [portrait]
 # The files go into a new folder, and index.html, which names that folder, is replaced last. So a page never mixes two builds, nothing
 # is ever half written, several builds can publish at once, and everything but index.html can be cached forever.
 set -e
@@ -10,7 +10,8 @@ grep -qs "$version" "$site/index.html" && exit
 folder=$version-$$
 mkdir -p "$site"
 cp -R "$staged" "$site/$folder"
-sed "s|<base href=\"\">|<base href=\"$folder/\">|" "$staged/index.html" > "$site/.index.$$"
+portrait=${3:-original}
+sed -e "s|<html lang=\"en\">|<html lang=\"en\" data-portrait=\"$portrait\">|" -e "s|<base href=\"\">|<base href=\"$folder/\">|" "$staged/index.html" > "$site/.index.$$"
 mv "$site/.index.$$" "$site/index.html"
 # Pages that are still loading an older build keep their files for a while.
 find "$site" -mindepth 1 -maxdepth 1 ! -name index.html ! -name "$folder" -mmin +2 -exec rm -r {} +

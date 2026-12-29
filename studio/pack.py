@@ -1,0 +1,438 @@
+"""Bake the studio exports into Super Real's rest meshes and OpenXR morphs.
+
+All data stays local. Run from the repository root, see studio/README.md.
+"""
+
+import argparse
+import ctypes as ct
+import json
+import struct
+from pathlib import Path
+
+import numpy as np
+from numba import njit
+from PIL import Image
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "studio/textures"
+# Super Real uses millimetres, y up, z toward the viewer. Keep the native
+# vertex order across all the controls and UV seams.
+ORIGIN = np.array([1.0, 100.0, 1623.0])
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def head(mm):
+    return (mm - ORIGIN)[:, [0, 2, 1]]
+
+
+def smooth(a, b, x):
+    t = np.clip((x - a) / (b - a), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def unit(x):
+    return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-10)
+
+
+def normals(p, t):
+    # Weld only for shading. UV seams must keep their separate vertices.
+    a, b, c = p[t].transpose(1, 0, 2)
+    face = np.cross(b - a, c - a)
+    _, inv = np.unique(p.round(4), axis=0, return_inverse=True)
+    inv = inv.ravel()
+    total = np.zeros_like(p)
+    for idx in t.T:
+        np.add.at(total, inv[idx], face)
+    n = unit(total[inv])
+    n[np.linalg.norm(n, axis=1) < 0.5] = [0, 0, 1]
+    return n
+
+
+@njit
+def visibility(p, n, tri):
+    # Orthographic depth probes for local contact, in millimetres. Limit the
+    # range so the open jaw, eyelids and shoulders don't carry a baked shadow.
+    lit = np.zeros(len(p))
+    total = np.zeros(len(p))
+    size = 1280
+    zbuf = np.empty((size, size), np.float32)
+    for k in range(72):
+        y = 2 * (k + 0.5) / 72 - 1
+        radius = np.sqrt(1 - y * y)
+        u, v = np.cos(k * 2.39996323), np.sin(k * 2.39996323)
+        M = np.array(
+            [[v, -u * y, u * radius], [0.0, radius, y], [-u, -v * y, v * radius]]
+        )
+        q = p @ M
+        q[:, 0:2] = q[:, 0:2] * 2.1 + size * 0.5
+        zbuf.fill(-1e6)
+        for a, b, c in tri:
+            x, y, z = q[a]
+            ux, uy, uz = q[b, 0] - x, q[b, 1] - y, q[b, 2] - z
+            vx, vy, vz = q[c, 0] - x, q[c, 1] - y, q[c, 2] - z
+            det = ux * vy - uy * vx
+            if abs(det) < 1e-8:
+                continue
+            for j in range(
+                max(0, int(np.ceil(y + min(0.0, uy, vy)))),
+                min(size, int(y + max(0.0, uy, vy)) + 1),
+            ):
+                for i in range(
+                    max(0, int(np.ceil(x + min(0.0, ux, vx)))),
+                    min(size, int(x + max(0.0, ux, vx)) + 1),
+                ):
+                    s = ((i - x) * vy - (j - y) * vx) / det
+                    t = (ux * (j - y) - uy * (i - x)) / det
+                    if min(s, t, 1 - s - t) >= 0:
+                        zbuf[j, i] = max(zbuf[j, i], z + uz * s + vz * t)
+        for i in range(len(p)):
+            co = n[i, 0] * M[0, 2] + n[i, 1] * M[1, 2] + n[i, 2] * M[2, 2]
+            if co < 0.05:
+                continue
+            x, y, z = q[i]
+            if 0 <= x < size - 0.5 and 0 <= y < size - 0.5:
+                d = zbuf[round(y), round(x)] - z
+                total[i] += co
+                lit[i] += co * (1.0 if d * co < 0.35 else min(1.0, d / 28.0))
+    return lit / np.maximum(total, 0.01)
+
+
+def controls():
+    # Project MetaHuman controls onto the channel names consumed by rig.zig.
+    result = {
+        "jaw_drop": {"jawOpen": 0.85},
+        "jaw_sideways_left": {"jawLeft": 1},
+        "jaw_sideways_right": {"jawRight": 1},
+        "jaw_thrust": {"jawFwd": 1},
+        "mouth_left": {"mouthLeft": 1},
+        "mouth_right": {"mouthRight": 1},
+        "chin_raiser_b": {"jawChinRaiseDL": 1, "jawChinRaiseDR": 1},
+        "chin_raiser_t": {"jawChinRaiseUL": 1, "jawChinRaiseUR": 1},
+    }
+    for side in "LR":
+        for name, targets in {
+            "brow_lowerer": {"browDown": 0.85},
+            "cheek_puff": {"mouthCheekBlow": 1},
+            "cheek_raiser": {"eyeCheekRaise": 0.75},
+            "cheek_suck": {"mouthCheekSuck": 1},
+            "dimpler": {"mouthDimple": 1},
+            "eyes_closed": {"eyeBlink": 1},
+            "inner_brow_raiser": {"browRaiseIn": 1},
+            "outer_brow_raiser": {"browRaiseOuter": 1},
+            "lid_tightener": {"eyeLidPress": 0.46, "eyeSquintInner": 0.32},
+            "lip_corner_depressor": {"mouthCornerDepress": 0.82},
+            "lip_corner_puller": {"mouthCornerPull": 0.82, "mouthDimple": 0.12},
+            "lip_pressor": {"mouthPressU": 0.77, "mouthPressD": 0.77},
+            "lip_pucker": {
+                "mouthLipsPurseU": 0.57,
+                "mouthLipsPurseD": 0.57,
+                "mouthFunnelU": 0.5,
+                "mouthFunnelD": 0.48,
+            },
+            "lip_stretcher": {"mouthStretch": 0.75},
+            "lip_tightener": {"mouthLipsTightenU": 1, "mouthLipsTightenD": 1},
+            "lower_lip_depressor": {"mouthLowerLipDepress": 0.68},
+            "nose_wrinkler": {"noseWrinkle": 1},
+            "upper_lid_raiser": {"eyeWiden": 0.7},
+            "upper_lip_raiser": {"mouthUpperLipRaise": 0.66},
+        }.items():
+            result[name + "_" + side.lower()] = {
+                k + side: v for k, v in targets.items()
+            }
+        for suffix, prefix, lip in [("b", "D", "Lower"), ("t", "U", "Upper")]:
+            key = "_" + side.lower() + suffix
+            result["lip_funneler" + key] = {"mouthFunnel" + prefix + side: 1}
+            result["lip_suck" + key] = {"mouth" + lip + "LipRollIn" + side: 0.8}
+    return result
+
+
+def morphs(w, runtime):
+    package = w / "gs175/rig/native/package"
+    assets = read(package / "identity.json")["identityAssets"]
+    lib = ct.CDLL(str(runtime.resolve()))
+    lib.meta.restype = ct.c_char_p
+    lib.raw.restype = ct.POINTER(ct.c_float)
+    lib.evaluate_skin.restype = ct.POINTER(ct.c_double)
+    buffers = []
+    for key, fn in [("behavior", lib.initialize), ("binding", lib.load_skin)]:
+        data = (package / assets[key]["uri"]).read_bytes()
+        buffers.append(data)
+        if not fn(data, len(data)):
+            raise ValueError(f"Unable to evaluate {key}")
+    names = json.loads(lib.meta())["controls"]
+    raw = np.ctypeslib.as_array(lib.raw(), shape=(len(names),))
+    neutral = np.array(read(package.parent / "neutral.json")["vertices_world_m"])
+
+    def pose(values):
+        raw.fill(0)
+        for target, weight in values.items():
+            raw[names.index("CTRL_expressions." + target)] = weight
+        return np.ctypeslib.as_array(lib.evaluate_skin(), shape=neutral.shape).copy()
+
+    rest = pose({})
+    assert np.max(np.linalg.norm(rest - neutral, axis=1)) < 0.0001
+    result = {}
+    for channel, values in controls().items():
+        posed = pose(values)
+        if "eyes_closed" in channel:
+            source = (
+                package.parents[1]
+                / "meshes"
+                / ("CTRL_expressions_" + next(iter(values)))
+                / "Face.json"
+            )
+            truth = np.array(read(source)["vertices_world_m"])
+            assert np.max(np.linalg.norm(posed - truth, axis=1)) < 0.0001
+        result[channel] = (posed - rest)[:, [0, 2, 1]] * 1000
+    return result
+
+
+def cloth(w, name):
+    # Undo the original shot's torso transform before binding to the live chest.
+    rot, trans = read(w / "assembled170/track.json")["p000"]["torso"]
+    src = np.load(w / f"cycles171/p000/{name}.npz")
+    v = src["pos"] * [100, -100, 100]
+    rest = (v - np.array(trans) - [0, -0.27, 140.4]) @ Rotation.from_quat(
+        rot
+    ).as_matrix()
+    p = head((rest + [0, 0, 142.0]) * 10)
+    tri = src["tri"]
+    # Preserve the trim separately. The fine knit is shaded procedurally.
+    keep = tri[p[tri, 1].max(1) > -326]
+    if name == "Binding":
+        # Discard the submillimetre stitch tubes instead of welding them to
+        # the facing. The three broad panels carry the actual rolled trim.
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        graph = coo_matrix(
+            (np.ones(tri.size), (tri.ravel(), np.roll(tri, 1, 1).ravel())),
+            shape=(len(p), len(p)),
+        )
+        _, component = connected_components(graph, directed=False)
+        keep = keep[np.bincount(component)[component[keep[:, 0]]] > 10000]
+    ids = np.unique(keep)
+    grid = 2.35 if name == "Knit" else 1.65
+    _, inv = np.unique(np.rint(p[ids] / grid).astype(int), axis=0, return_inverse=True)
+    inv = inv.ravel()
+    # Do not let the interior decimator scallop the armholes or neckline.
+    edges = np.sort(
+        np.vstack([keep[:, [0, 1]], keep[:, [1, 2]], keep[:, [2, 0]]]), axis=1
+    )
+    edges, counts = np.unique(edges, axis=0, return_counts=True)
+    boundary = np.searchsorted(ids, np.unique(edges[counts == 1]))
+    inv[boundary] = inv.max() + 1 + np.arange(len(boundary))
+    _, inv = np.unique(inv, return_inverse=True)
+    inv = inv.ravel()
+    points = np.column_stack([np.bincount(inv, x) / np.bincount(inv) for x in p[ids].T])
+    remap = np.zeros(len(p), int)
+    remap[ids] = inv
+    faces = remap[keep]
+    faces = faces[(np.diff(np.sort(faces), axis=1) > 0).all(1)]
+    faces = faces[np.unique(np.sort(faces), axis=0, return_index=True)[1]]
+    return points, faces
+
+
+def groom(w, skin, n):
+    tree = cKDTree(skin)
+    rows = []
+    for name, kind in [("Brows167C", 1), ("Sweep164", 2)]:
+        with (w / (name + ".bin")).open("rb") as f:
+            count, length = np.fromfile(f, "<i4", 2)
+            v = head(
+                np.fromfile(f, "<f4", count * length * 3).reshape(-1, 3) * 10
+            ).reshape(count, length, 3)
+            radius = np.fromfile(f, "<f4").reshape(count, length) * (
+                4.2 if kind == 1 else 3.65
+            )
+        # The local x basis must be tangent and must not cross the lid seam.
+        d, idx = tree.query(v[:, 0], k=14)
+        root = idx[:, 0]
+        along = skin[idx] - skin[root, None]
+        flat = np.linalg.norm(np.cross(n[root, None], along), axis=2)
+        same = (n[root, None] * n[idx]).sum(2)
+        quality = flat / np.maximum(d, 0.03) * np.maximum(0, same) ** 3 / (1 + d * 0.3)
+        edge = idx[np.arange(count), np.argmax(quality, axis=1)]
+        assert np.all(quality.max(1) > 0.01)
+        j = np.rint(np.linspace(0, length - 1, 6)).astype(int)
+        for i in range(count):
+            rows.append(
+                struct.pack(
+                    "<3I24f", root[i], edge[i], kind, *v[i, j].ravel(), *radius[i, j]
+                )
+            )
+    return rows
+
+
+def geometry(w, source, runtime):
+    base = read(source / "Face.json")
+    face = head(np.array(base["vertices_world_m"]) * 1000)
+    tri = np.array(base["triangles"])
+    mat = np.array(base["material_indices"])
+    uv = np.array(read(w / "cycles171/FaceUV.json")["uv_channels"][0])
+    rig = morphs(w, runtime)
+    parts = []
+    for material, slots in [(0, [0]), (1, [3, 4]), (3, [1]), (2, [5]), (2, [7])]:
+        t = tri[np.isin(mat, slots)]
+        idx, inv = np.unique(t, return_inverse=True)
+        t = inv.reshape(-1, 3)
+        p = face[idx]
+        n = normals(p, t)
+        ao = np.ones(len(p))
+        aux = np.zeros(len(p))
+        weight = np.ones(len(p))
+        if material == 0:
+            lips = np.searchsorted(idx, [8444, 18636])
+            assert list(idx[lips]) == [8444, 18636]
+            assert n[p[:, 2].argmax(), 2] > 0.5
+            ao = 0.45 + 0.55 * visibility(p, n, t)
+            aux = 16 - 13 * smooth(50, 66, abs(p[:, 0])) * smooth(-55, -35, p[:, 1])
+            weight = smooth(-184, -95, p[:, 1] + 0.28 * (p[:, 2] + 55))
+            strands = groom(w, p, n)
+        if material == 2:
+            aux[:] = slots[0]
+        shapes = {} if material == 1 else {key: d[idx] for key, d in rig.items()}
+        parts.append(
+            (material, p, n, np.column_stack([uv[idx], ao, aux]), weight, t, shapes)
+        )
+    body = read(source / "Body.json")
+    p = head(np.array(body["vertices_world_m"]) * 1000)
+    t = np.array(body["triangles"])
+    idx, inv = np.unique(t[p[t, 1].min(1) > -321], return_inverse=True)
+    p, t = p[idx], inv.reshape(-1, 3)
+    # Negative u denotes shoulders, outside the face atlas.
+    parts.append(
+        (
+            0,
+            p,
+            normals(p, t),
+            np.tile([-1.0, 0.0, 1.0, 16.0], (len(p), 1)),
+            np.zeros(len(p)),
+            t,
+            {},
+        )
+    )
+    for k, name in enumerate(["Knit", "Binding"]):
+        p, t = cloth(w, name)
+        attrs = np.column_stack([p[:, 0], p[:, 1], np.ones(len(p)), np.full(len(p), k)])
+        parts.append((5, p, normals(p, t), attrs, np.zeros(len(p)), t, {}))
+    with (ROOT / "core/claudia.bin").open("wb") as file:
+        file.write(struct.pack("<4s4I", b"CLD1", len(parts), *lips, len(strands)))
+        for material, p, n, attrs, weights, t, shapes in parts:
+            records = []
+            for key, delta in shapes.items():
+                # Sparse 1/512 mm signed offsets, by name to avoid enum drift.
+                q = np.rint(delta * 512)
+                active = np.where(np.max(np.abs(q), axis=1) >= 4)[0]
+                if not len(active):
+                    continue
+                assert len(p) < 65536 and abs(q).max() < 32768
+                records.append(
+                    struct.pack("<32sI", key.encode(), len(active))
+                    + np.column_stack([active, q[active]]).astype("<i2").tobytes()
+                )
+            print(
+                "material",
+                material,
+                len(p),
+                "vertices",
+                len(t),
+                "triangles",
+                len(records),
+                "morphs",
+            )
+            vertices = np.column_stack([p, n, attrs, weights])
+            assert np.isfinite(vertices).all() and t.max() < len(p)
+            file.write(struct.pack("<4I", material, len(p), t.size, len(records)))
+            file.write(vertices.astype("<f4").tobytes())
+            file.write(t.astype("<u2").tobytes())
+            file.writelines(records)
+        file.writelines(strands)
+
+
+def textures(w):
+    OUT.mkdir(exist_ok=True)
+
+    def rgb(name, size):
+        with Image.open(w / (name + ".png")) as im:
+            return (
+                np.asarray(
+                    im.convert("RGB").resize((size, size), Image.Resampling.LANCZOS),
+                    np.float32,
+                )
+                / 255
+            )
+
+    def save(name, value, quality=93):
+        data = np.uint8(np.clip(value * 255 + 0.5, 0, 255))
+        Image.fromarray(data).save(
+            OUT / (name + ".avif"),
+            quality=quality,
+            subsampling="4:4:4",
+            speed=7,
+            max_threads=3,
+        )
+
+    def encode(v):
+        return np.maximum(v, 0.0) ** (1 / 2.2)
+
+    # Keep the UE UVs. The browser decodes albedo in sRGB and samples the
+    # four detail channels as independent linear planes.
+    skin = rgb("studio167/Skin167_B6", 2048) ** 2.2
+    # Match the studio vermilion tint within the lip region only.
+    v, u = np.ogrid[0:1:2048j, 0:1:2048j]
+    mask = smooth(0.096, 0.065, np.hypot(u - 0.5, (v - 0.586) * 1.95)) * smooth(
+        0.43, 0.13, skin[:, :, 1] / np.maximum(0.01, skin[:, :, 0])
+    )
+    rose = skin * [0.92, 0.65, 0.67] + [0.015, 0.057, 0.073]
+    skin += (rose - skin) * mask[:, :, None]
+    save("skin-albedo", encode(skin), 96)
+    normal = rgb("studio165/OralNormal165", 1024)
+    for i, channel in enumerate("xy"):
+        save("skin-detail-" + channel, 0.502 + 0.74 * (normal[:, :, i] - 0.5), 96)
+    wet = rgb("cycles171/T_Vermilion", 1024)[:, :, 0]
+    save("skin-detail-z", 0.409 - 0.108 * np.clip(wet * 2, 0, 1))
+    # Preserve the high frequency cavity variation, not the broad pigmentation.
+    cavity = rgb("cycles171/T_Face_Editable_Cavity_8", 1024)[:, :, 0]
+    from scipy.ndimage import gaussian_filter
+
+    save(
+        "skin-detail-w",
+        np.clip(1 + 0.36 * (cavity - gaussian_filter(cavity, 4)), 0.84, 1),
+    )
+    save("enamel", rgb("cycles171/T_EnamelStudio169", 1024))
+    # Super Real's refractive eyes expect a 2x2 atlas. Preserve the studio
+    # blue tint and the scleral veins, with a soft dark limbus.
+    eye = np.zeros((1024, 1024, 3), np.float32)
+    y, x = (np.indices((512, 512), dtype=np.float32) - 255.5) / 256
+    r = np.hypot(x, y)
+    src = rgb("cycles171/T_Iris001_01_D", 512) ** 2.2
+    light = src @ np.array([0.213, 0.715, 0.072])
+    iris = light[:, :, None] * [0.85, 1.55, 2.68] + [0.021, 0.028, 0.034]
+    iris *= (1 - 0.7 * smooth(0.71, 0.91, r))[:, :, None]
+    eye[:512, :512] = iris
+    eye[:512, 512:] = iris[:, ::-1]
+    eye[512:, :512] = rgb("cycles171/T_EyeSclera_D", 1024)[256:768, 256:768] ** 2.2 * [
+        0.78,
+        0.85,
+        1.02,
+    ]
+    eye[512:, 512:] = (
+        0.006 + 0.47 * np.exp(-((x / 0.043) ** 2 + ((y + 0.14) / 0.052) ** 2))
+    )[:, :, None]
+    save("eye", encode(eye))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--runtime", type=Path, required=True)
+    args = parser.parse_args()
+    geometry(args.work, args.base, args.runtime)
+    textures(args.work)

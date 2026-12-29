@@ -3,7 +3,8 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     // zig build: a folder ready to serve in zig-out/web. It is staged in the cache, and web/publish.sh replaces the site in one step.
-    const wasm = b.addExecutable(.{ .name = "avatar", .root_module = core(b, .{
+    const claudia = b.option(bool, "claudia", "Build the locally packed Claudia portrait") orelse false;
+    const wasm = b.addExecutable(.{ .name = "avatar", .root_module = core(b, claudia, .{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
         .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
@@ -13,17 +14,29 @@ pub fn build(b: *std.Build) void {
     const site = b.addWriteFiles();
     _ = site.addCopyFile(wasm.getEmittedBin(), "avatar.wasm");
     _ = site.addCopyDirectory(b.path("web"), "", .{ // web/mote needs the last five
+        .exclude_extensions = if (claudia) &.{".avif"} else &.{},
         .include_extensions = &.{ ".html", ".js", ".avif", ".bin", ".wasm", ".wgsl", "LICENSE", "LICENSE-APACHE-2.0", "NOTICE" },
     });
-    _ = site.addCopyDirectory(b.path("shaders"), "shaders", .{ .include_extensions = &.{".wgsl"} });
+    if (claudia) _ = site.addCopyDirectory(b.path("studio/textures"), "textures", .{ .include_extensions = &.{".avif"} });
+    for (list(b, "shaders", ".wgsl")) |name| {
+        const custom = claudia and (std.mem.eql(u8, name, "background.wgsl") or std.mem.eql(u8, name, "clothes.wgsl") or std.mem.eql(u8, name, "mouth.wgsl"));
+        const path = b.fmt("shaders/{s}", .{name});
+        _ = site.addCopyFile(b.path(if (custom) b.fmt("studio/{s}", .{path}) else path), path);
+    }
     const publish = b.addSystemCommand(&.{ "/bin/sh", "web/publish.sh" });
     publish.addDirectoryArg(site.getDirectory());
-    publish.addDirectoryArg(b.graph.path(.install_prefix, "web"));
+    publish.addDirectoryArg(b.graph.path(.install_prefix, if (claudia) "claudia" else "web"));
+    publish.addArg(if (claudia) "claudia" else "original");
     publish.has_side_effects = true;
     b.getInstallStep().dependOn(&publish.step);
 
     // zig build test: every file in core/ is its own test root.
     const test_step = b.step("test", "Test every file in core/");
+    if (claudia) {
+        const check = b.addSystemCommand(&.{ "node", "studio/check.mjs" });
+        check.addFileArg(wasm.getEmittedBin());
+        test_step.dependOn(&check.step);
+    }
     for (list(b, "core", ".zig")) |name| {
         const tests = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("core/{s}", .{name})),
@@ -33,9 +46,9 @@ pub fn build(b: *std.Build) void {
     }
 }
 
-fn core(b: *std.Build, target: std.Target.Query) *std.Build.Module {
+fn core(b: *std.Build, claudia: bool, target: std.Target.Query) *std.Build.Module {
     return b.createModule(.{
-        .root_source_file = b.path("core/main.zig"),
+        .root_source_file = b.path(if (claudia) "core/claudia.zig" else "core/main.zig"),
         .target = b.resolveTargetQuery(target),
         .optimize = .fast,
         .strip = true,

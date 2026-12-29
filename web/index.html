@@ -49,12 +49,20 @@
     #panel button { min-height: 40px }
     #panel input { min-height: 40px; font-size: 16px }
   }
+  #credit { position: fixed; bottom: 10px; left: 12px; font-size: 11px; color: white; background: #18181a96; padding: 3px 8px; border-radius: 6px }
+  #credit a { color: inherit }
+  html[data-portrait=claudia] body { background: #aaafb5 }
   [hidden] { display: none !important }
 </style>
-<img src="poster.avif" alt="">
+<body>
+<script>
+  const claudia = document.documentElement.dataset.portrait === 'claudia';
+  if (claudia) document.title = 'Claudia · Super Real';
+  else document.body.append(Object.assign(new Image(), { src: 'poster.avif', alt: '' }));
+</script>
 <canvas aria-label="Animated 3D portrait. Drag to look around, scroll or pinch to zoom."></canvas>
 <p role="alert" hidden></p>
-<details id="panel" open hidden>
+<details id="panel" hidden>
   <summary>Controls</summary>
   <section>
     <h2>Expression</h2>
@@ -71,8 +79,14 @@
   <section id="talk" hidden>
     <h2>Talk with him</h2>
   </section>
-  <small>Powered by <a href="https://github.com/ddalcu/super-real" target="_blank">Super-real</a></small>
 </details>
+<small id="credit">Based on <a href="https://github.com/ddalcu/super-real" target="_blank" rel="noopener">super-real</a> by David Dalcu</small>
+<script>
+  if (claudia) {
+    document.querySelector('#talk h2').textContent = 'Talk with Claudia';
+    document.querySelector('#credit').prepend('Claudia · ');
+  }
+</script>
 <script type="module" src="avatar.js"></script>
 <script type="module" src="panel.js"></script>
 </html>

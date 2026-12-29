@@ -68,7 +68,11 @@ pub const Part = struct {
     morphs: []const Morph = &.{},
 };
 
-pub const eye_center = [2][3]f32{ .{ -33.41, 3.28, -16.5 }, .{ 36.35, 1.95, -15 } };
+pub const studio = @hasDecl(@import("root"), "is_claudia") and @import("root").is_claudia;
+pub const eye_center = if (studio)
+    [2][3]f32{ .{ -31.33, -0.26, -14.60 }, .{ 31.30, -0.26, -13.75 } }
+else
+    [2][3]f32{ .{ -33.41, 3.28, -16.5 }, .{ 36.35, 1.95, -15 } };
 pub const eye_radius = 12;
 pub const strand_points = 7;
 /// Hair strand as the GPU reads it: color and kind, then points root to tip with

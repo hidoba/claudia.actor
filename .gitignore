@@ -1,3 +1,7 @@
 .zig-cache/
 zig-out/
 .DS_Store
+
+# Local build products from the Claudia studio exports
+/core/claudia.bin
+/studio/textures/

@@ -37,9 +37,18 @@ fn bump(pos: vec3f, n: vec3f, uv: vec2f, slope: vec2f) -> vec3f {
 }
 
 @fragment fn fs(in: Varyings) -> SceneOut {
-  let albedo = textureSample(skin_albedo, samp, in.uv).rgb;
+  var albedo = textureSample(skin_albedo, samp, in.uv).rgb;
   // The bias, the widened roughness below and the soft ridge keep the glints from blinking while he moves.
-  let detail = textureSampleBias(skin_detail, samp, in.uv, 1.1);
+  var detail = textureSampleBias(skin_detail, samp, in.uv, 1.1);
+  if (STUDIO) {
+    let shoulder = vec3f(.528,.278,.219);
+    let neck = select(smoothstep(.072,.243,1.-in.uv.y),0.,in.uv.x < 0.);
+    albedo = mix(shoulder, albedo*vec3f(.835,.90,1.036),neck);
+    detail = mix(vec4f(.502,.502,.606,1.),detail,neck);
+    let lip = smoothstep(.093,.055,length((in.uv-vec2f(.5,.586))*vec2f(1.,1.95))) * smoothstep(.47,.19,albedo.g/max(.01,albedo.r));
+    albedo *= mix(vec3f(1.),vec3f(1.11,1.02,.87),lip);
+    detail.z = mix(detail.z,.32,lip);
+  }
   let ng = normalize(in.normal);
   let v = normalize(frame.camera.xyz - in.pos);
   let n = bump(in.pos, ng, in.uv, detail.xy * 2.0 - 256.0 / 255.0);
@@ -96,7 +105,10 @@ fn bump(pos: vec3f, n: vec3f, uv: vec2f, slope: vec2f) -> vec3f {
   // The bright sky in front of him is too compact for the ambient term, so its reflection is a second, soft light, wider than
   // the skin alone would make it. Forehead and nose are oily, folds and cheeks dry: twice the shine per 0.14 of roughness.
   let oil = exp2((0.54 - detail.z) * 7.0);
-  let shine = glint + 0.5 * rim + ambient_specular(reflect(-v, n), rough) * mirror + SKY_COLOR * oil * ggx(n, v, SKY_DIR, min(rough * 1.2, 1.0), F0);
+  var shine = glint + 0.5 * rim + ambient_specular(reflect(-v, n), rough) * mirror + SKY_COLOR * oil * ggx(n, v, SKY_DIR, min(rough * 1.2, 1.0), F0);
+  if (STUDIO) {
+    shine = lit * .94 * ggx(n,v,l,rough,F0) + ambient_specular(reflect(-v,n),rough)*mirror;
+  }
   // Half of the texture's brightness variation skips the blur in sss.wgsl, so freckles and pores stay crisp.
   // Creases are darkened after the blur, which would fill them with light again.
   let crisp = sqrt(dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * 4.0 + 0.01);

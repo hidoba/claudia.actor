@@ -1,5 +1,7 @@
 // Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
 // Shared by every pass: hosts prepend this file to each shader. Mirrored by types.Frame in core/types.zig.
+// The optional studio portrait shares the renderer and all its buffer layouts.
+override STUDIO: bool = false;
 struct Frame {
   view_proj: mat4x4f,
   sun_view_proj: mat4x4f,

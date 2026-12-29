@@ -1,5 +1,7 @@
 # super-real
 
+This fork adds an optional [Claudia studio portrait](studio/README.md) using local character assets. The standard demo remains the default build.
+
 A realistic 3D head that runs live in your browser. Turn him around, change his expression, and talk with him.
 **[Try it](https://ddalcu.github.io/super-real/)**
 

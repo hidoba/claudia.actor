@@ -52,5 +52,5 @@ for (const [name, degrees, zoom = 1] of VIEWS) add(views, name, button => {
 });
 document.querySelector('canvas').addEventListener('pointerdown', () => show()); // his head is in the user's hands now
 
-panel.open = innerWidth >= 760;
+panel.open = innerWidth >= 760 && document.documentElement.dataset.portrait !== 'claudia';
 panel.hidden = !input;

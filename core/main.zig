@@ -51,8 +51,8 @@ const Avatar = struct {
 
     /// Fills self in place. `gpa` backs what stays. `temporary` has to reuse what is freed: WASM memory never shrinks.
     fn init(self: *Avatar, gpa: std.mem.Allocator, temporary: std.mem.Allocator) !void {
-        const head = try @import("mesh.zig").build(temporary);
-        const modules = [_][]const types.Part{ head.parts, try @import("clothes.zig").build(temporary) };
+        const head = if (types.studio) try @import("root").build(gpa, temporary) else try @import("mesh.zig").build(temporary);
+        const modules = [_][]const types.Part{ head.parts, if (types.studio) &.{} else try @import("clothes.zig").build(temporary) };
         defer for (modules) |module| free(temporary, module);
         var scratch_arena: std.heap.ArenaAllocator = .init(temporary);
         defer scratch_arena.deinit();
@@ -91,7 +91,7 @@ const Avatar = struct {
         self.skin_len = parts.items[0].vertices.len;
         self.lips = head.lips;
         self.lip_rest = parts.items[0].vertices[self.lips[1]].pos;
-        self.hair = try @import("hair.zig").build(gpa, parts.items[0], &head.eyes);
+        self.hair = if (types.studio) head.hair else try @import("hair.zig").build(gpa, parts.items[0], &head.eyes);
         self.strands = try gpa.alloc(types.Strand, self.hair.strands.len);
         self.deform = try .init(gpa, scratch, parts.items);
         self.rig = .{};

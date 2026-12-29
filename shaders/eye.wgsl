@@ -96,10 +96,15 @@ fn fresnel(nv: f32) -> f32 {
   let caustic = smoothstep(-0.2, 1.0, dot(at, -across) / IRIS_RADIUS) * 2.5 * saturate(dot(gaze, l) + 0.35);
   let iris_light = iris * (ambient(gaze) + frame.sun_color.rgb * (sunlit * (0.25 * saturate(dot(gaze, l)) + caustic)));
 
-  let body = mix(white_light, iris_light, smoothstep(IRIS_RADIUS + 0.5, IRIS_RADIUS - 0.5, r) * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
+  let white_color = select(white_light, white_light * mix(vec3f(.5,.32,.28), vec3f(.98), smoothstep(.08,.81,nv)), STUDIO);
+  let body = mix(white_color, iris_light, smoothstep(IRIS_RADIUS + 0.5, IRIS_RADIUS - 0.5, r) * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
   let f = fresnel(nv);
-  let wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f
+  var wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f
     + min(frame.sun_color.rgb * sunlit * ggx(n, v, l, 0.12, vec3f(F0)), vec3f(12.0));
+  if (STUDIO) {
+    wet = mirrored(reflect(-v, n), mix(EYE_RADIUS,CORNEA_RADIUS,clear))*f*.75
+        + min(frame.sun_color.rgb*sunlit*ggx(n,v,l,.16,vec3f(.009)),vec3f(1.));
+  }
   return SceneOut(vec4f(body * (1.0 - f) + wet, 1.0), vec4f(0.0));
 }
 
@@ -110,6 +115,14 @@ fn shade(mm: f32, along: f32) -> f32 {
 
 // Premultiplied, on both targets: whatever covers the eye also covers the skin light behind it.
 @fragment fn fs_tear(in: Varyings) -> SceneOut {
+  if (in.kind == 5u) {
+    // The studio occlusion sheet already moves with both lids. v is
+    // distance between the lid edges and u runs from temple to tear duct.
+    let top = 1. - smoothstep(.01,.5,in.uv.y);
+    let corner = smoothstep(.18,.465,abs(in.uv.x-.5));
+    let dark = (.47*top + .42*corner + .12*smoothstep(.72,1.,in.uv.y)) * (1.-frame.sh[in.side].w);
+    return SceneOut(vec4f(vec3f(.09,.039,.037)*dark,dark),vec4f(vec3f(0.),dark));
+  }
   if (in.kind == SHADE) {
     let dark = 1.0 - shade(in.uv.y, in.uv.x);
     let bounce = vec3f(0.0035, 0.0018, 0.0008) * smoothstep(0.0, 1.0, in.uv.y); // from the skin around
@@ -126,6 +139,6 @@ fn shade(mm: f32, along: f32) -> f32 {
     let color = vec3f(0.36, 0.26, 0.27) * ambient(n) * (0.4 + 0.6 * smoothstep(0.0, 0.3, in.uv.x)) + gloss * 0.05;
     return SceneOut(vec4f(color * cover, cover), vec4f(vec3f(0.0), cover));
   }
-  let film = open * smoothstep(0.0, 0.3, in.uv.y);
+  let film = open * select(smoothstep(0.0, 0.3, in.uv.y), .7, in.kind == 7u);
   return SceneOut(vec4f(gloss * film * in.uv.x, 0.12 * film), vec4f(vec3f(0.0), 0.12 * film));
 }

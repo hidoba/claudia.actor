@@ -38,8 +38,11 @@ const SHUT_LASH = 4.0;
   // Light scattered between neighbouring hairs. Hairs stay lit a little beyond the terminator of the skin.
   let wrap = saturate(dot(up, l) * 0.5 + 0.5) * sqrt(saturate(1.0 - sl * sl));
   let day = smoothstep(-0.12, 0.12, dot(up, l));
-  let sun = frame.sun_color.rgb * day * (color * wrap * 0.5 + (mirror + through + inside) * 1.5);
+  var sun = frame.sun_color.rgb * day * (color * wrap * 0.5 + (mirror + through + inside) * 1.5);
 
+  if (STUDIO) {
+    sun = frame.sun_color.rgb * day * (color * wrap * .5 + mirror * .48 + inside * .5);
+  }
   let radius = floor(p.w) * 0.001 * frame.params.y;
   // Fuzz shows only along the outline; elsewhere the skin texture has it. The root decides for the whole hair.
   let slant = abs(dot(up, normalize(frame.camera.xyz - hair[first].xyz)));

@@ -507,3 +507,29 @@ test "closed lids carry a row of lashes that hangs down, and leave the brows in 
         try std.testing.expect(count.get(.brow) > brows.len and count.get(.shut_lash) == 2 * shut_lashes);
     }
 }
+
+/// Six world-space samples from a groom, anchored to a local skin edge.
+pub const Curve = extern struct {
+    root: u32,
+    next: u32,
+    kind: u32,
+    points: [shown][3]f32,
+    radii: [shown]f32,
+};
+
+pub fn bind(gpa: std.mem.Allocator, skin: types.Part, curves: []align(1) const Curve) !Hair {
+    const rooted = try gpa.alloc(Rooted, curves.len);
+    for (curves, rooted) |curve, *out| {
+        var strand = Strand{
+            .edge = .{ curve.root, curve.next, curve.root },
+            .up = skin.vertices[curve.root].normal,
+            .points = undefined,
+            .radius = curve.radii,
+            .color = if (curve.kind == 1) .{ 0.039, 0.033, 0.027 } else .{ 0.014, 0.014, 0.013 },
+            .kind = @fromBackingInt(@intCast(curve.kind)),
+        };
+        for (&strand.points, curve.points) |*p, xyz| p.* = xyz;
+        out.* = strand.fix(skin);
+    }
+    return .{ .strands = rooted };
+}

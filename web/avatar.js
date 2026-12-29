@@ -14,7 +14,8 @@ const MATERIALS = [['skin', 'fs'], ['eye', 'fs'], ['eye', 'fs_tear'], ['mouth', 
   ['clothes', 'fs_leather'], ['clothes', 'fs_shirt'], ['clothes', 'fs_metal']];
 const LIT = ['background', 'skin', 'eye', 'mouth', 'clothes', 'hair']; // files that also use lighting.wgsl
 const SHADERS = ['shadow', ...LIT, 'sss', 'post'];
-const TEXTURES = [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
+const studio = document.documentElement.dataset.portrait === 'claudia';
+const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [8, 'enamel', '-srgb'], [10, 'eye', '-srgb']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
   [8, 'clothes-albedo', '-srgb'], [9, 'clothes-detail', ''], [10, 'eye', '-srgb']];
 
 // Fills a mip level from the one above, or level 0 of a detail map from its four gray images.
@@ -90,7 +91,8 @@ async function createRenderer() {
   const sources = Object.fromEntries(await fetched);
   const pipeline = ({ file, ...rest }) => {
     const code = file === 'fill' ? FILL_SHADER : sources.common + (LIT.includes(file) ? sources.lighting : '') + sources[file];
-    const description = { label: `${file} ${rest.entry ?? 'vs'}`, code, ...rest };
+    const constants = studio && ['skin', 'eye', 'hair'].includes(file) ? { STUDIO: 1 } : undefined;
+    const description = { label: `${file} ${rest.entry ?? 'vs'}`, code, constants, ...rest };
     inWorker('pipeline', description).catch(() => {}); // compile() reports the error
     return compile(device, description);
   };
@@ -186,6 +188,7 @@ async function createRenderer() {
   const opaque = [], tears = [];
   const list = new Uint32Array(memory.buffer, avatar_buffer(DRAWS), avatar_buffer_len(DRAWS) / 4);
   for (let i = 0; i < list.length; i += 4) {
+    if (!list[i + 2]) continue;
     (list[i] === TEAR ? tears : opaque).push({ pipeline: materials[list[i]], first: list[i + 1], count: list[i + 2] });
   }
   const shadows = opaque.map(part => ({ ...part, pipeline: shadowPipeline }));
@@ -369,7 +372,7 @@ const spread = () => {
   const [a, b] = pointers.values();
   return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 };
-const zoomBy = factor => { goal.zoom = Math.min(4, Math.max(0.7, goal.zoom * factor)); };
+const zoomBy = factor => { goal.zoom = Math.min(4, Math.max(studio ? .91 : .7, goal.zoom * factor)); };
 canvas.onpointerdown = event => {
   canvas.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, event);

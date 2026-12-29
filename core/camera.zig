@@ -1,7 +1,12 @@
 // Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
 //! Cameras and light. Every matrix is column major, as WGSL reads it.
 const std = @import("std");
-const fit = @import("fit.zig");
+const fit = if (types.studio) struct {
+    const focal = 3120;
+    const image_size = [2]f32{ 720, 960 };
+    // Neutral studio composition in the eye-centred coordinate system.
+    const views = [_][6]f32{.{ 0, 0, 0, 0, 39, -1240 }};
+} else @import("fit.zig");
 const types = @import("types.zig");
 
 pub const Vec = @Vector(3, f32);
@@ -65,7 +70,7 @@ const far = 3000;
 /// Orbit turns around this point and zoom keeps it in place on screen: the middle of the face, inside the head.
 const pivot = Vec{ 0, -30, -50 };
 /// Orbit shows everything this much lower than the photos, as a part of the picture height, so his face is nearer the middle.
-const lower = 0.1;
+const lower = if (types.studio) 0.0 else 0.1;
 
 /// Head space to camera space; the camera looks along its -z.
 fn referenceView(index: usize) Affine {
@@ -128,17 +133,23 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
 // Light, estimated from the front reference by fitting shaded and lit skin against the normals of the fitted head.
 // Least squares over 22000 patches of skin and clothes in the front photo. The sun's strength and tint are held down so that skin
 // and leather keep their own color when seen from the lit side; the gold of the rim is in the glints of skin.wgsl.
-const sun_azimuth = -150.0;
-const sun_elevation = 6.0;
+const sun_azimuth = if (types.studio) -1.5 else -150.0;
+const sun_elevation = if (types.studio) 10.9 else 6.0;
 pub const sun_dir: Vec = blk: {
     const a = std.math.degreesToRadians(sun_azimuth);
     const e = std.math.degreesToRadians(sun_elevation);
     break :blk .{ @cos(e) * @sin(a), @sin(e), @cos(e) * @cos(a) };
 };
-const sun_color = Vec{ 1.15, 0.64, 0.27 };
-const sunny_color = Vec{ 0.42, 0.25, 0.2 };
+const sun_color = if (types.studio) Vec{ 0.80, 0.85, 0.90 } else Vec{ 1.15, 0.64, 0.27 };
+const sunny_color = if (types.studio) sun_color else Vec{ 0.42, 0.25, 0.2 };
 /// Dim sunset sky and warm ground all around, plus the bright soft sky he faces. Terms as in ambient() of shaders/lighting.wgsl.
-const sh = [9][3]f32{
+// Soft room fill with a warm bounce below the face. The near-axis flash
+// supplies the directional shadow and specular highlight.
+const sh = if (types.studio) [9][3]f32{
+    .{ 0.34, 0.32, 0.31 },    .{ 0.0, 0.026, 0.055 }, .{ 0.07, 0.055, 0.046 },
+    .{ 0.011, 0.008, 0.005 }, @splat(0),              @splat(0),
+    @splat(0),                @splat(0),              @splat(0),
+} else [9][3]f32{
     .{ 0.433, 0.380, 0.369 }, .{ 0.127, 0.170, 0.250 }, .{ 0.148, 0.120, 0.092 },
     .{ 0.048, 0.050, 0.067 }, .{ 0.039, 0.033, 0.027 }, .{ 0.030, 0.018, 0.019 },
     .{ 0.065, 0.038, 0.024 }, .{ 0.111, 0.090, 0.085 }, .{ 0.067, 0.054, 0.026 },

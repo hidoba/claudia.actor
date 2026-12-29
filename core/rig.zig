@@ -232,7 +232,7 @@ pub const Lids = struct {
     blink: f32,
     squint: f32,
     /// A quick blink: the upper lid falls by 7 mm, the lower one hardly moves.
-    pub const shut: Lids = .{ .blink = 0.5, .squint = 1 };
+    pub const shut: Lids = if (types.studio) .{ .blink = 1, .squint = 0 } else .{ .blink = 0.5, .squint = 1 };
     /// Half of the picture with raised brows. Wider lids let light through behind the eyeball at 45 degrees.
     pub const startled: Lids = .{ .blink = -0.12, .squint = -0.3 };
 };
@@ -242,7 +242,7 @@ fn mix(a: f32, b: f32, t: f32) f32 {
     return a + (b - a) * t;
 }
 
-const rest_pupil = 1.6;
+const rest_pupil = if (types.studio) 3.32 else 1.6;
 /// Gaze in the reference photos.
 const resting = blk: {
     @setEvalBranchQuota(10000);
