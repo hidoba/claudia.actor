@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 from PIL import Image
+from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
@@ -281,7 +282,64 @@ def peach_fuzz(w, skin, n, faces):
     return np.concatenate([original, extra]), np.concatenate([radii, width])
 
 
-def groom(w, skin, n, faces):
+def match_left_cheek(p, n):
+    """Match the screen-left hollow to the right in Claudia's neutral head space."""
+    x, y, z = p.T
+    # The jaw's symmetry plane is x=1.61 mm before subtracting ORIGIN.
+    # Sample around the curve of the cheek so the side wall is single-valued too.
+    lateral = x - (1.61 - ORIGIN[0])
+    radius = np.hypot(lateral, z + 64.)
+    dx, dz = lateral / radius, (z + 64.) / radius
+    arc = np.arctan2(abs(lateral), z + 64.) * 70.
+    outside = (dx * n[:, 0] + dz * n[:, 2] > .5) & (radius > 49)
+    right = outside & (x > 12) & (z > -73) & (y < -7) & (y > -74)
+    other = LinearNDInterpolator(np.c_[arc[right], y[right]], radius[right])
+
+    # Fade into the ear, the lower lid and the jaw. Leave the mouth corners
+    # and their smile motion alone. Only fill where this cheek is deeper.
+    weight = smooth(21, 32, -x) * smooth(-64, -49, z)
+    weight *= smooth(-14, -24, y) * smooth(-63, -47, y)
+    weight *= 1 - smooth(-46, -58, y) * smooth(39, 29, -x)
+    i = outside & (weight > 0)
+    lift = weight[i] * np.maximum(0, other(arc[i], y[i]) - radius[i])
+    if not np.isfinite(lift).all() or lift.max(initial=0) > 4:
+        raise ValueError("Unexpected Claudia cheek surface")
+    fitted = p.copy()
+    fitted[i, 0] += dx[i] * lift
+    fitted[i, 2] += dz[i] * lift
+    return fitted
+
+
+def carry_fuzz(curves, original, fitted, faces):
+    """Interpolate the cheek displacement at each vellus root on the old skin."""
+    roots = curves[:, 0]
+    changed = np.any(original != fitted, axis=1)
+    patch = faces[changed[faces].any(axis=1)]
+    if not len(patch):
+        return curves
+    # Find the containing triangle in its local tangent plane. Retain the
+    # strand's original length, curl and stand-off from the skin.
+    centers = original[patch].mean(axis=1)
+    _, nearest = cKDTree(centers).query(roots, k=min(16, len(patch)))
+    tris = patch[nearest.reshape(len(roots), -1)]
+    a, b, c = original[tris].transpose(2, 0, 1, 3)
+    u, v, w = b - a, c - a, roots[:, None] - a
+    normal = np.cross(u, v)
+    square = np.maximum(1e-12, (normal * normal).sum(axis=2))
+    s = (np.cross(w, v) * normal).sum(axis=2) / square
+    t = (np.cross(u, w) * normal).sum(axis=2) / square
+    bary = np.stack((1 - s - t, s, t), axis=2)
+    distance = np.abs((w * normal).sum(axis=2)) / np.sqrt(square)
+    valid = (bary.min(axis=2) >= -1e-5) & (distance < .5)
+    i = np.flatnonzero(valid.any(axis=1))
+    j = np.where(valid, distance, np.inf)[i].argmin(axis=1)
+    delta = (fitted - original)[tris[i, j]]
+    out = curves.copy()
+    out[i] += np.einsum("ni,nij->nj", bary[i, j], delta)[:, None]
+    return out
+
+
+def groom(w, skin, n, faces, fitted):
     tree = cKDTree(skin)
     rows = []
     def curves(name, kind):
@@ -309,6 +367,9 @@ def groom(w, skin, n, faces):
         quality = flat / np.maximum(d, 0.03) * np.maximum(0, same) ** 3 / (1 + d * 0.3)
         edge = idx[np.arange(count), np.argmax(quality, axis=1)]
         assert np.all(quality.max(1) > 0.01)
+        if kind == 0:
+            # Keep the original root and edge indices for the animation rig.
+            v = carry_fuzz(v, skin, fitted, faces)
         j = np.rint(np.linspace(0, length - 1, 6)).astype(int)
         for i in range(count):
             rows.append(
@@ -337,13 +398,16 @@ def geometry(w, source, runtime):
         aux = np.zeros(len(p))
         weight = np.ones(len(p))
         if material == 0:
+            fitted = match_left_cheek(p, n)
+            strands = groom(w, p, n, t, fitted)
+            p = fitted
+            n = normals(p, t)
             lips = np.searchsorted(idx, [8444, 18636])
             assert list(idx[lips]) == [8444, 18636]
             assert n[p[:, 2].argmax(), 2] > 0.5
             ao = 0.45 + 0.55 * visibility(p, n, t)
             aux = 16 - 13 * smooth(50, 66, abs(p[:, 0])) * smooth(-55, -35, p[:, 1])
             weight = smooth(-184, -95, p[:, 1] + 0.28 * (p[:, 2] + 55))
-            strands = groom(w, p, n, t)
         if material == 2:
             aux[:] = slots[0]
         shapes = {} if material == 1 else {key: d[idx] for key, d in rig.items()}

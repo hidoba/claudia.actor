@@ -63,6 +63,8 @@ python3 studio/pack_groom.py --work "$CLAUDIA/work"
 
 The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 62 named facial channels as sparse offsets. Eight channels move the eyelids with the gaze. The live guide and audio controls operate on that linear blend. Nonlinear corrective shapes from combined MetaHuman expressions can look different. The default camera matches the opening frame of Studio v10. The key light and shadow projection follow the camera, with spherical harmonic fill approximating the studio bounce.
 
+The studio packer fills Claudia's screen-left cheek hollow to the depth of the opposite cheek in the neutral mesh. It carries the fine facial hairs with the surface and rebuilds the skin normals and ambient occlusion. Rebuild `core/claudia.bin` to apply the adjustment to both live and recorded poses. Existing motion and texture packs still work.
+
 The WebAssembly test checks the draw ranges, finite vertex and strand data, independent blinks, jaw opening, live head motion and restoration of the rest pose. No camera or microphone access is needed for these checks.
 
 ## Eyes
