@@ -145,7 +145,7 @@ fn follicle(uv: vec2f) -> vec3f {
   var shadow = 1.;
   // The subject moves closer to the flash during the v10 lean. Use
   // subject distance, so lens zoom alone never changes exposure.
-  let range = distance(frame.camera.xyz,.5*(frame.eye[0].xyz+frame.eye[1].xyz));
+  let range = distance(frame.camera.xyz,.5*(frame.eye[0].xyz+frame.eye[1].xyz)) + frame.sh[6].w;
   let approach = 1.-smoothstep(1280.,1460.,range);
   if (facing > 0.0) {
     // Where the sun skims the skin, every ridge shades the slope behind it.

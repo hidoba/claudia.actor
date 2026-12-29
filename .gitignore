@@ -6,3 +6,5 @@ zig-out/
 /core/claudia.bin
 /studio/textures/
 /studio/groom.bin
+/core/performance.bin
+/studio/performance.wav

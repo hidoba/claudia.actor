@@ -22,6 +22,29 @@ python3 -m http.server 8076 --bind 127.0.0.1 --directory zig-out/claudia
 
 Open [the local portrait](http://127.0.0.1:8076/). Drag to orbit, scroll to zoom, or use Controls for expressions and views. The eyes follow the pointer. The normal `zig build` still produces the upstream portrait under `zig-out/web`.
 
+**Controls → Render resolution** reports actual canvas pixels and the percentage of native width. Claudia defaults to **Native**, which includes the screen's device pixel ratio. Select **Auto** to trade resolution for frame rate on slower hardware.
+
+## Studio v10 performance
+
+With the private motion and voice pack present, build and serve the animated portrait locally.
+
+```sh
+zig build -Dhair -Dperformance install test
+python3 -m http.server 8084 --bind 127.0.0.1 --directory zig-out/claudia-hair
+```
+
+Select **Play v10** for the ten-second take. The original recording drives the clock, including while muted. Drag the timeline to inspect a pose, pause to orbit the 3D scene, or choose **Live** to return to the interactive rig. No webcam, microphone or inference server is needed for playback.
+
+The take reuses the studio GNM face solve with its gaze, blink and lip corrections. The fixed-camera solve supplies the head, two neck joints and upper spine. Torso movement was estimated from the visible upper body. There is no lower-body capture. The WebGPU renderer interpolates between 240 poses at 24 fps and reskins the character on each display frame. The camera stays fixed until you move it. **Follow my face** uses the separate live GNM guide.
+
+To regenerate the take on the export workstation, run the following after preparing the character assets. This step requires FFmpeg, the native evaluator, the matching `work/gs175` rig, `Claudia-Studio-v10-Motion.zip`, `Claudia-Studio-Fixed-Camera-Motion.zip` and `Claudia-Studio-v10.mp4` under the studio directory.
+
+```sh
+python3 studio/pack_performance.py --studio "$CLAUDIA" --runtime "$ASSEMBLED_SO"
+```
+
+The packer evaluates the corrected expressions, factors the animated mesh offsets into 36 sparse shapes, checks reconstruction error and writes `core/performance.bin` and `studio/performance.wav`. Keep both files and the resulting site private. The playback test exercises the compiled WebAssembly over the full take and checks camera stability, head scale, independent torso motion, blinks, speech, seeking and restoration of the live rig.
+
 ## Preparing the private assets
 
 The public source branch excludes the generated `core/claudia.bin`, `studio/textures/*.avif`, and `studio/groom.bin`. The built WebAssembly module includes the geometry. Keep the output folder with the private assets.

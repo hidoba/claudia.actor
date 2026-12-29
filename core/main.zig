@@ -7,6 +7,7 @@ const camera = @import("camera.zig");
 const deform = @import("deform.zig");
 const Rig = @import("rig.zig").Rig;
 const Hair = @import("hair.zig").Hair;
+const has_take = types.studio and @import("root").has_take;
 
 /// Order of the draw list and of the vertex stream. The host draws the hair before the tear film.
 const draw_order = [_]types.Material{ .skin, .eyeball, .mouth, .leather, .shirt, .metal, .tear };
@@ -27,7 +28,9 @@ const Input = extern struct {
     freeze: f32 = 0,
     sample_count: f32 = 0,
     mood: f32 = 0,
-    _unused: [4]f32 = @splat(0),
+    playback: f32 = 0,
+    playhead: f32 = 0, // fractional source frame
+    _unused: [2]f32 = @splat(0),
     samples: [max_samples]f32 = @splat(0),
 };
 
@@ -40,6 +43,7 @@ const Avatar = struct {
     draws: [draw_order.len]types.Draw,
     strands: []types.Strand,
     deform: deform.Deform,
+    take: if (has_take) @import("root").Take else void,
     rig: Rig,
     groom: if (types.studio) @import("root").GroomPose else void,
     hair: Hair,
@@ -95,6 +99,7 @@ const Avatar = struct {
         self.hair = if (types.studio) head.hair else try @import("hair.zig").build(gpa, parts.items[0], &head.eyes);
         self.strands = try gpa.alloc(types.Strand, self.hair.strands.len);
         self.deform = try .init(gpa, scratch, parts.items);
+        if (has_take) self.take = try .init(gpa, scratch, parts.items);
         self.rig = .{};
         if (types.studio) self.groom = .{};
         self.input = .{};
@@ -108,6 +113,7 @@ const Avatar = struct {
         const dt = std.math.clamp(dt_seconds, 0, 0.1);
         const in = &self.input;
         const frame = &self.frame;
+        const playing = has_take and in.playback != 0;
         const view = camera.place(frame, .{
             .width = in.width,
             .height = in.height,
@@ -115,18 +121,32 @@ const Avatar = struct {
             .pitch = in.pitch,
             .zoom = in.zoom,
             .camera = @trunc(in.camera),
+            .performance = playing,
         });
         const samples = in.samples[0..@min(@as(usize, @trunc(@max(in.sample_count, 0))), max_samples)];
         in.sample_count = 0; // consumed, so a frame without new audio does not hear it again
         self.rig.mood = @trunc(std.math.clamp(in.mood, 0, 255));
-        var pose = if (in.freeze != 0)
+        var pose = if (playing)
+            self.take.sample(in.playhead, &self.rig.gaze, self.vertices)
+        else if (in.freeze != 0)
             self.rig.rest(view)
         else
             self.rig.update(dt, view, if (in.look_active != 0) .{ .x = in.look_x, .y = in.look_y } else null, samples);
-        if (in.freeze == 2) @memcpy(&pose.weights, in.samples[0..pose.weights.len]); // forced channels, for test pictures
+        if (!playing and in.freeze == 2) @memcpy(&pose.weights, in.samples[0..pose.weights.len]); // forced channels, for test pictures
 
-        self.deform.run(&pose, self.vertices);
-        if (types.studio) self.groom.update(pose.head, if (in.freeze != 0) 0 else dt);
+        if (playing) {
+            self.rig.pupil = 3.32;
+            self.groom.update(self.take.hair, 0);
+            frame.params[1] *= view.t[2] / view.apply(pose.head.t)[2];
+            // Same effective flash distance as the v10 studio at the start of the lean.
+            frame.sh[6][3] = 270;
+        } else {
+            self.deform.run(&pose, self.vertices);
+            if (types.studio) {
+                frame.sh[6][3] = 0;
+                self.groom.update(pose.head, if (in.freeze != 0) 0 else dt);
+            }
+        }
         self.hair.update(self.vertices[0..self.skin_len], self.strands);
         for (types.eye_center, self.rig.gaze, &frame.eye, &frame.gaze, frame.sh[0..2], [2][2]types.Channel{ .{ .eyes_closed_r, .lid_tightener_r }, .{ .eyes_closed_l, .lid_tightener_l } }, 0..) |center, gaze, *eye, *out, *sh, lids, i| {
             const at = pose.head.apply(center);
@@ -141,7 +161,7 @@ const Avatar = struct {
                 frame.sh[i + 4][3] = pose.weights[@backingInt(if (i == 0) types.Channel.eyes_look_up_r else types.Channel.eyes_look_up_l)];
             }
         }
-        frame.camera[3] = @floatCast(@mod(self.rig.time, 4096));
+        frame.camera[3] = if (playing) in.playhead / 24 else @floatCast(@mod(self.rig.time, 4096));
         const lower: camera.Vec, const upper: camera.Vec = .{ self.vertices[self.lips[0]].pos, self.vertices[self.lips[1]].pos };
         const moved = upper - pose.head.apply(self.lip_rest);
         const gap = upper - lower;

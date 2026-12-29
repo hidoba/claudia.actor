@@ -95,7 +95,7 @@ async function createRenderer() {
   const sources = Object.fromEntries(await fetched);
   const pipeline = ({ file, ...rest }) => {
     const code = file === 'fill' ? FILL_SHADER : sources.common + (LIT.includes(file) ? sources.lighting : '') + sources[file];
-    const constants = studio && ['skin', 'eye', 'hair', 'post'].includes(file) ? { STUDIO: 1 } : undefined;
+    const constants = studio && ['skin', 'eye', 'hair', 'sss', 'post'].includes(file) ? { STUDIO: 1 } : undefined;
     const description = { label: `${file} ${rest.entry ?? 'vs'}`, code, constants, ...rest };
     inWorker('pipeline', description).catch(() => {}); // compile() reports the error
     return compile(device, description);
@@ -296,9 +296,19 @@ async function createRenderer() {
 // The canvas has the full resolution of the display. Only when the GPU keeps missing the display's frame rate does it get smaller, and it
 // grows back as soon as the next size is expected to fit.
 const STEP = 0.85;
+// Studio playback defaults to one render pixel per display pixel. The
+// adaptive option still follows the upstream GPU budget when requested.
+let adaptive = !studio;
+export function setAdaptive(value) {
+  adaptive = value;
+  scale = 1;
+  samples = 0;
+  gpuTime = Infinity;
+}
 let pace = 1000 / 60, interval = pace, scale = 1, gpuTime = Infinity, samples = 0, submitted = 0, measuring = false, frames = 0;
 function measured() {
   measuring = false;
+  if (!adaptive) return;
   gpuTime = Math.min(gpuTime, performance.now() - submitted); // the minimum ignores main thread hiccups
   if (++samples < 10) return;
   const share = gpuTime / interval;
@@ -369,7 +379,7 @@ export function frame(now) {
   core.avatar_update(elapsed / 1000);
   const start = performance.now();
   draw();
-  if (measuring || ++frames % 8) return;
+  if (!adaptive || measuring || ++frames % 8) return;
   measuring = true;
   submitted = start;
   draw.done().then(measured);

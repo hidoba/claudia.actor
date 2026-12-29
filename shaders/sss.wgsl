@@ -8,8 +8,18 @@
   return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// All skin lies within 150 mm of the middle of the head, which is 78 mm behind the origin.
+// The portrait can lean past the rest-pose depth. If fully covered skin is
+// misclassified as an edge, the fine detail and hair mask vanish in fs_v.
+fn subject_depth() -> f32 {
+  if (STUDIO) {
+    let eyes = .5 * (frame.eye[0].xyz + frame.eye[1].xyz);
+    return (frame.view_proj * vec4f(eyes, 1.)).w;
+  }
+  return length(frame.camera.xyz);
+}
+
 fn nearest() -> f32 {
+  if (STUDIO) { return subject_depth() - 115.; }
   return length(frame.camera.xyz + vec3f(0.0, 0.0, 78.0)) - 150.0;
 }
 
@@ -28,7 +38,7 @@ fn blur(p: vec2f, dir: vec2f) -> vec4f {
   if (c.a == 0.0) { return vec4f(0.0); }
   let near = nearest();
   let coverage = min(c.a / near, 1.0);
-  let mm = dir * frame.viewport.zw * (frame.params.y * length(frame.camera.xyz) / max(c.a, near));
+  let mm = dir * frame.viewport.zw * (frame.params.y * subject_depth() / max(c.a, near));
   let uv = p * frame.viewport.zw;
   var s: Sum;
   s.weight = vec3f(0.3601, 0.6643, 0.7964);

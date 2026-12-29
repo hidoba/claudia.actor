@@ -6,20 +6,22 @@ const hair = @import("hair.zig");
 const Allocator = std.mem.Allocator;
 
 pub const is_claudia = !@import("builtin").is_test;
+pub const has_take = is_claudia and @import("studio_options").performance;
+pub const Take = @import("performance.zig").Take;
 comptime {
     if (is_claudia) _ = @import("main.zig");
 }
 
-const Reader = struct {
+pub const Reader = struct {
     data: []const u8,
 
-    fn take(self: *Reader, comptime T: type, count: usize) []align(1) const T {
+    pub fn take(self: *Reader, comptime T: type, count: usize) []align(1) const T {
         const bytes = count * @sizeOf(T);
         defer self.data = self.data[bytes..];
         return std.mem.bytesAsSlice(T, self.data[0..bytes]);
     }
 
-    fn word(self: *Reader) u32 {
+    pub fn word(self: *Reader) u32 {
         return self.take(u32, 1)[0];
     }
 

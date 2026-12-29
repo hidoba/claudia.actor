@@ -4,7 +4,8 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     // zig build: a folder ready to serve in zig-out/web. It is staged in the cache, and web/publish.sh replaces the site in one step.
     const hair = b.option(bool, "hair", "Build Claudia with the studio cut and hair clip") orelse false;
-    const claudia = (b.option(bool, "claudia", "Build the locally packed Claudia portrait") orelse false) or hair;
+    const performance = b.option(bool, "performance", "Include the private studio performance and voice") orelse false;
+    const claudia = (b.option(bool, "claudia", "Build the locally packed Claudia portrait") orelse false) or hair or performance;
     const wasm = b.addExecutable(.{ .name = "avatar", .root_module = core(b, claudia, .{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
@@ -12,6 +13,11 @@ pub fn build(b: *std.Build) void {
     }) });
     wasm.entry = .disabled;
     wasm.rdynamic = true;
+    if (claudia) {
+        const options = b.addOptions();
+        options.addOption(bool, "performance", performance);
+        wasm.root_module.addOptions("studio_options", options);
+    }
     const site = b.addWriteFiles();
     _ = site.addCopyFile(wasm.getEmittedBin(), "avatar.wasm");
     _ = site.addCopyDirectory(b.path("web"), "", .{ // web/mote needs the last five
@@ -19,6 +25,10 @@ pub fn build(b: *std.Build) void {
         .include_extensions = &.{ ".html", ".js", ".avif", ".bin", ".wasm", ".wgsl", "LICENSE", "LICENSE-APACHE-2.0", "NOTICE" },
     });
     if (claudia) _ = site.addCopyDirectory(b.path("studio/textures"), "textures", .{ .include_extensions = &.{".avif"} });
+    if (performance) {
+        _ = site.addCopyFile(b.path("studio/performance.wav"), "performance.wav");
+        _ = site.addCopyFile(b.path("studio/performance.js"), "performance.js");
+    }
     if (hair) {
         _ = site.addCopyFile(b.path("studio/groom.bin"), "groom.bin");
         _ = site.addCopyFile(b.path("studio/groom.js"), "groom.js");
@@ -33,7 +43,7 @@ pub fn build(b: *std.Build) void {
     publish.addDirectoryArg(site.getDirectory());
     publish.addDirectoryArg(b.graph.path(.install_prefix, if (hair) "claudia-hair" else if (claudia) "claudia" else "web"));
     publish.addArg(if (claudia) "claudia" else "original");
-    if (hair) publish.addArg("data-groom");
+    if (performance) publish.addArg(if (hair) "data-groom data-performance" else "data-performance") else if (hair) publish.addArg("data-groom");
     publish.has_side_effects = true;
     b.getInstallStep().dependOn(&publish.step);
 
@@ -44,6 +54,11 @@ pub fn build(b: *std.Build) void {
         check.addFileArg(wasm.getEmittedBin());
         if (hair) check.addFileArg(b.path("studio/groom.bin"));
         test_step.dependOn(&check.step);
+    }
+    if (performance) {
+        const playback = b.addSystemCommand(&.{ "node", "studio/check_performance.mjs" });
+        playback.addFileArg(wasm.getEmittedBin());
+        test_step.dependOn(&playback.step);
     }
     for (list(b, "core", ".zig")) |name| {
         const tests = b.addTest(.{ .name = name, .root_module = b.createModule(.{

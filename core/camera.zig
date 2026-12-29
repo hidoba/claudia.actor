@@ -95,20 +95,27 @@ pub const Shot = struct {
     zoom: f32,
     /// 0 = orbit, 1..5 = reference view (4 = profile, 5 = back).
     camera: u32,
+    performance: bool = false,
 };
 
 /// Fills the camera part of the frame and returns the view. The picture height always covers the reference picture height.
 /// Positive yaw and pitch turn him to the viewer's right and down, so the surface follows a dragging pointer.
 pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const orbit = shot.camera == 0;
-    const rest = referenceView(if (orbit) 0 else @min(shot.camera, fit.views.len) - 1);
-    const v = fit.views[0];
-    const view = if (orbit) Affine.euler(v[0] + shot.yaw, v[1] + shot.pitch, v[2]).carrying(pivot, rest.apply(pivot)) else rest;
+    // Standing take. One fixed extrinsic and lens for all 240 poses.
+    const take = types.studio and shot.performance;
+    const v = if (take) [6]f32{ 0, 0.029670597, 0, 4.675273, 80.38196, -1212.5857 } else fit.views[0];
+    const rest = if (take) Affine.euler(v[0], v[1], v[2]).carrying(@splat(0), v[3..6].*) else referenceView(if (orbit) 0 else @min(shot.camera, fit.views.len) - 1);
+    // The full take moves through more than 22 cm in depth. Give profile
+    // views a fixed centre between the extremes of the head's travel.
+    const focus = if (take) Vec{ 0, -45, 0 } else pivot;
+    const view = if (orbit) Affine.euler(v[0] + shot.yaw, v[1] + shot.pitch, v[2]).carrying(focus, rest.apply(focus)) else rest;
     const zoom = if (orbit) shot.zoom else 1;
 
-    const sy: f32 = fit.focal / (fit.image_size[1] / 2.0);
+    const focal: f32 = if (take) 3120 else fit.focal;
+    const sy: f32 = focal / (fit.image_size[1] / 2.0);
     const sx = sy * shot.height / shot.width;
-    const c = rest.apply(pivot);
+    const c = rest.apply(focus);
     // Principal point at y=500 in the 960 pixel film gate.
     const shift_y = if (types.studio) 40.0 / 960.0 else @as(f32, if (orbit) 2 * lower else 0);
     const shift = [2]f32{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y };
@@ -123,7 +130,7 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const eye = position(view);
     frame.camera = .{ eye[0], eye[1], eye[2], frame.camera[3] };
     frame.viewport = .{ shot.width, shot.height, 1 / shot.width, 1 / shot.height };
-    frame.params[1] = zoom * fit.focal * shot.height / fit.image_size[1] / -view.t[2];
+    frame.params[1] = zoom * focal * shot.height / fit.image_size[1] / -view.t[2];
 
     // Every photo was exposed with the sun behind him. Seen from the sunny side the same exposure would burn him out.
     const sunny = @min(@max((dot(normalize(eye - pivot), sun_dir) + 0.85) / 1.25, 0), 1);
