@@ -17,6 +17,8 @@ struct Dynamics { guides: array<GuideBend,192>, slot: array<u32> }
 @group(1) @binding(2) var<storage, read> motion: Dynamics;
 override SHORT: u32;
 override CLIP: u32;
+override SHORT_POINTS: u32;
+override LONG_POINTS: u32;
 override SHADOW: bool = false;
 override FINE: bool = false;
 
@@ -28,7 +30,7 @@ struct StrandOut {
 }
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StrandOut {
-  let start = select((i - 1u) * 39u, SHORT * 39u + (i - 1u - SHORT) * 150u, i > SHORT);
+  let start = select((i - 1u) * SHORT_POINTS, SHORT * SHORT_POINTS + (i - 1u - SHORT) * LONG_POINTS, i > SHORT);
   let index = select(CLIP + start + v / 2u, v, i == 0u);
   let p = points[index];
   let rest = vec3f(vec3i(vec3u(p.xy << 16u, p.xy, p.z_width_material << 16u)) >> vec3u(16)) / 128.;
@@ -39,7 +41,7 @@ struct StrandOut {
   var tangent = axis.xyz;
   if (i != 0u) {
     let g = motion.guides[motion.slot[i]];
-    let f = f32(v / 2u) / select(38.,149.,i > SHORT);
+    let f = f32(v / 2u) / f32(select(SHORT_POINTS,LONG_POINTS,i > SHORT)-1u);
     let upper = f <= .5;
     let u = select(2.*f-1.,2.*f,upper);
     let w = select(vec2f(1.+u*u*(u-2.),u*(.5+u*(1.-.5*u))),
@@ -48,7 +50,7 @@ struct StrandOut {
                     vec2f(12.*u*(1.-u),u*(3.*u-2.)),upper);
     // Head-local Z-up metres to the renderer's Y-up millimetres.
     let toHead = vec3f(1.,1.,-1.);
-    let flex = mix(.13,1.,smoothstep(35.,-80.,rest.y));
+    let flex = mix(.13,1.,1.-smoothstep(-80.,35.,rest.y));
     let offset = (w.x*g.middle.xyz + w.y*g.end.xyz).xzy * toHead;
     let slope = (dw.x*g.middle.xyz + dw.y*g.end.xyz).xzy * toHead;
     let link = select(g.second.xyz,g.first.xyz,upper).xzy * toHead;

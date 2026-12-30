@@ -1,7 +1,7 @@
 // Track the display cadence as well as mean FPS. A 120 Hz screen can
 // miss regular presents even while the average is well above 60 FPS.
-export function hairBudget() {
-  let fraction = 1;
+export function hairBudget(initial = 1) {
+  let fraction = initial;
   const intervals = [], costs = [];
   let start, previous, spare = 0;
   let raisedAt = -Infinity, blockedScale = Infinity, retryAt = 0;
@@ -59,24 +59,56 @@ export function hairBudget() {
 
 import { bobDynamics } from './hair-dynamics.js';
 
+const fullSamples = [39, 150], compactSamples = [11, 23];
+const BOB2 = 0x32424f42, BOB3 = 0x33424f42;
+
+// Keep every strand, its root, tip, midpoint, material and guide assignment.
+// Only the number of longitudinal samples changes. Points are three packed u32s.
+export function compactGroom(source) {
+  const [magic, count, wisps, clip] = new Uint32Array(source, 0, 4);
+  if (magic !== BOB2 || source.byteLength !== 16 + 12*(clip + count*fullSamples[0] + wisps*fullSamples[1]))
+    throw Error('Invalid source groom');
+  const src = new Uint32Array(source);
+  const out = new Uint32Array(4 + 3*(clip + count*compactSamples[0] + wisps*compactSamples[1]));
+  let offset = 4 + 3*clip, dest = offset;
+  out.set(src.subarray(0, offset));
+  out[0] = BOB3;
+  for (const [group, strands] of [count, wisps].entries()) {
+    const n = fullSamples[group], m = compactSamples[group];
+    const offsets = Array.from({length:m}, (_,j) => 3*Math.round(j*(n-1)/(m-1)));
+    for (let i=0; i<strands; i++,offset+=3*n) {
+      for (let j=0; j<m; j++) {
+        const k = offset + offsets[j];
+        out[dest++] = src[k];
+        out[dest++] = src[k+1];
+        out[dest++] = src[k+2];
+      }
+    }
+  }
+  return out.buffer;
+}
+
 // The cut and guide assignments are immutable. Only the guide bends change.
-export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout }) {
-  const blob = await packet.arrayBuffer();
+export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile }) {
+  let blob = await packet.arrayBuffer();
+  // Local Zig builds ship just the full groom. Pages precomputes the smaller file.
+  if (mobile && new Uint32Array(blob,0,1)[0] === BOB2) blob = compactGroom(blob);
   const [magic, count, wisps, clip] = new Uint32Array(blob, 0, 4);
-  if (magic !== 0x32424f42 || !count || !wisps || !clip || clip % 3 ||
-      blob.byteLength !== 16 + (count * 39 + wisps * 150 + clip) * 12) throw Error('Invalid studio cut');
+  const [shortPoints, longPoints] = mobile ? compactSamples : fullSamples;
+  if (magic !== (mobile ? BOB3 : BOB2) || !count || !wisps || !clip || clip % 3 ||
+      blob.byteLength !== 16 + (count * shortPoints + wisps * longPoints + clip) * 12) throw Error('Invalid studio cut');
   const data = device.createBuffer({ label: 'Bob, copper fringe and clip',
     size: blob.byteLength - 16, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true });
   new Uint8Array(data.getMappedRange()).set(new Uint8Array(blob, 16));
   data.unmap();
-  const hair = bobDynamics(blob);
+  const hair = bobDynamics(blob, shortPoints, longPoints);
   const dynamics = device.createBuffer({label: 'Hanging bob guides and strand slots',
     size: hair.values.byteLength + hair.slots.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
   device.queue.writeBuffer(dynamics,hair.values.byteLength,hair.slots);
   const layout = ['uniform', 'read-only-storage', 'read-only-storage'].map((type, binding) =>
     ({ binding, visibility: GPUShaderStage.VERTEX, buffer: { type } }));
   const group = bind(layout, { buffer: pose }, { buffer: data }, { buffer: dynamics });
-  const shader = { file: 'groom', constants: { SHORT: count, CLIP: clip } };
+  const shader = { file: 'groom', constants: { SHORT: count, CLIP: clip, SHORT_POINTS: shortPoints, LONG_POINTS: longPoints } };
   const full = { ...scene, ...shader, layouts: [...scene.layouts, layout] };
   const strips = { primitive: { topology: 'triangle-strip' } };
   const over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
@@ -115,14 +147,15 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   section.id = 'groom';
   section.innerHTML = '<h2>Hair resolution</h2><div class="line"></div><small></small>';
   const buttons = section.querySelector('div'), info = section.querySelector('small');
-  let budget = hairBudget(), scale = 1;
+  const initial = mobile ? .5 : 1;
+  let budget = hairBudget(initial), scale = initial;
   for (const label of ['Auto','Native']) {
     const button = document.createElement('button');
     button.textContent = label;
     button.setAttribute('aria-pressed', label === 'Auto');
     button.onclick = () => {
-      budget = label === 'Auto' ? hairBudget() : null;
-      scale = 1;
+      budget = label === 'Auto' ? hairBudget(initial) : null;
+      scale = budget ? initial : 1;
       for (const b of buttons.children) b.setAttribute('aria-pressed', b === button);
     };
     buttons.append(button);
@@ -148,16 +181,21 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   document.querySelector('#groom-filter')?.remove();
   section.after(smoothing);
 
+  function stripsFor(pass, points, count, first) {
+    // Bound the vertex workload of individual draws on the phone.
+    const batch = mobile ? 2048 : count;
+    for (let i=0; i<count; i+=batch) pass.draw(2*points, Math.min(batch,count-i), 0, first+i);
+  }
   function strands(pass, [accessory, core, veil]) {
     pass.setPipeline(accessory);
     pass.setBindGroup(1, group);
     pass.draw(clip);
     pass.setPipeline(core);
     const solid = Math.ceil(count * .62);
-    pass.draw(78, solid, 0, 1);
+    stripsFor(pass, shortPoints, solid, 1);
     pass.setPipeline(veil);
-    pass.draw(78, count - solid, 0, 1 + solid);
-    pass.draw(300, wisps, 0, 1 + count);
+    stripsFor(pass, shortPoints, count - solid, 1 + solid);
+    stripsFor(pass, longPoints, wisps, 1 + count);
   }
 
   // Only allocate a separate layer for resampling or filtering. At native
@@ -185,16 +223,17 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     }
     const aa = scene.multisample.count;
     const scratch = format => target(format, aa, GPUTextureUsage.TRANSIENT_ATTACHMENT ?? 0);
+    const attachment = (format, resolved, sharedView) => aa === 1
+      ? { view:resolved, loadOp:'clear', storeOp:'store' }
+      : { view:sharedView ?? scratch(format), resolveTarget:resolved, loadOp:'clear', storeOp:'discard' };
     const depth = shared ? sceneTargets.depth.view : scratch(scene.depthStencil.format);
     const resolved = target(format, 1, GPUTextureUsage.TEXTURE_BINDING);
-    desc = {label:'Scalp hair',colorAttachments:[{view:shared ? sceneTargets.color : scratch(format),resolveTarget:resolved,
-      loadOp:'clear',storeOp:'discard',clearValue:[0,0,0,0]}],
+    desc = {label:'Scalp hair',colorAttachments:[attachment(format, resolved, shared ? sceneTargets.color : null)],
       depthStencilAttachment:{view:depth,
         depthClearValue:1,depthLoadOp:shared ? 'load' : 'clear',depthStoreOp:'discard'}};
     if (forLens) {
       const radius = target('r16float',1,GPUTextureUsage.TEXTURE_BINDING);
-      desc.colorAttachments.push({view:scratch('r16float'),resolveTarget:radius,
-        loadOp:'clear',storeOp:'discard',clearValue:[0,0,0,0]});
+      desc.colorAttachments.push(attachment('r16float', radius));
       lensInputs = {color:resolved,radius,pose};
     } else inputs = bind(pairLayout,resolved,resolved);
   }
@@ -227,8 +266,8 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     shadow(pass) {
       pass.setPipeline(shadow);
       pass.setBindGroup(1, group);
-      pass.draw(78, Math.ceil(count / 5), 0, 1);
-      pass.draw(300, Math.ceil(wisps / 5), 0, 1 + count);
+      stripsFor(pass, shortPoints, Math.ceil(count / 5), 1);
+      stripsFor(pass, longPoints, Math.ceil(wisps / 5), 1 + count);
     },
     renderLayer(encoder, sceneBindings, vertices, indices, opaque) {
       if (!desc) return;

@@ -10,7 +10,7 @@ This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 91 MB. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 49 MB on iPhone and iPad and 91 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |
@@ -54,7 +54,7 @@ Start with [the renderer architecture](ENGINE.md) or [the studio guide](studio/R
 
 Cloudflare Pages automatically builds the [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) and publishes it to [claudia.actor](https://claudia.actor). A GitHub push webhook calls the Pages deploy hook for that branch. To retry a build without a new commit, run [Deploy Claudia](https://github.com/hidoba/claudia.actor/actions/workflows/pages.yml) on `claudia`.
 
-To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) splits the hair buffer into three parts to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size) and checks the download total against the published assets. The browser reassembles the parts in order. A regular local Zig build uses a single buffer.
+To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) splits the hair buffer into three parts to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size) and checks the download total against the published assets. Desktop browsers reassemble the parts in order. iPhone and iPad use a single compact hair file with the same strands and fewer samples per curve. A regular local Zig build uses a single buffer.
 
 ## Credits and license
 

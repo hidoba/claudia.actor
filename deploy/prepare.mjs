@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile, copyFile, mkdir, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { compactGroom } from '../studio/groom.js';
 
 const src = 'zig-out/claudia-hair';
 const out = 'zig-out/pages';
@@ -43,6 +44,10 @@ for (const name of textures) await asset(`textures/${name}.avif`);
 
 // A Pages asset must fit in 25 MiB. Keep a single file in the local build.
 const groom = await readFile(join(input, 'groom.bin'));
+const mobileGroom = new Uint8Array(compactGroom(groom.buffer.slice(groom.byteOffset, groom.byteOffset + groom.length)));
+assert(mobileGroom.byteLength <= limit);
+await writeFile(join(release, 'groom-mobile.bin'), mobileGroom);
+const mobileBytes = downloadBytes + mobileGroom.byteLength;
 downloadBytes += groom.length;
 assert(page.includes('data-download-bytes="' + downloadBytes + '"'), 'Download total must match published assets');
 const chunk = 20 * 1024 * 1024;
@@ -82,7 +87,7 @@ const meta = `<title>${title}</title>
 <meta name="twitter:image" content="${image}">
 <meta name="twitter:image:alt" content="${alt}">`;
 const html = page
-  .replace('data-groom data-performance', `data-groom data-performance data-groom-parts="${count}"`)
+  .replace('data-groom data-performance', `data-groom data-performance data-groom-parts="${count}" data-mobile-bytes="${mobileBytes}"`)
   .replace('<title>super-real</title>', meta);
 assert(html.includes('href="https://github.com/hidoba/claudia.actor"'));
 await writeFile(join(out, 'index.html'), html);

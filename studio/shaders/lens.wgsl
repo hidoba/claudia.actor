@@ -2,7 +2,6 @@
 // evaluated only in the final composite. Missing MSAA samples have no depth.
 // Each pass binds only the resources its entry point uses. While
 // preparing the hair, scene/skin hold groom colour and optical radius.
-@group(2) @binding(0) var body_z: texture_depth_multisampled_2d;
 @group(2) @binding(0) var field: texture_2d<f32>;
 @group(2) @binding(1) var<uniform> cut: CutPose;
 @group(2) @binding(1) var soft_body: texture_2d<f32>;
@@ -19,10 +18,6 @@ struct Layer {
   @location(1) guide: vec2f,
 }
 
-fn read_z(z: texture_depth_multisampled_2d, p: vec2i) -> vec4f {
-  return vec4f(textureLoad(z,p,0),textureLoad(z,p,1),textureLoad(z,p,2),textureLoad(z,p,3));
-}
-
 fn opacity(light: vec4f, skinZ: f32, samples: vec4f) -> f32 {
   // Skin stores material gain in alpha and lashes attenuate the eye
   // beneath them. Neither changes the opaque surface's MSAA coverage.
@@ -32,7 +27,7 @@ fn opacity(light: vec4f, skinZ: f32, samples: vec4f) -> f32 {
 
 fn subject(p: vec4f) -> Layer {
   let at = vec2i(p.xy);
-  let depths = read_z(body_z,at);
+  let depths = read_z(at);
   let c = textureLoad(scene,at,0);
   let s = textureLoad(skin,at,0);
   let alpha = opacity(c,s.a,depths);
@@ -61,7 +56,7 @@ fn motion_sample(at: vec2i) -> vec4f {
   let s = textureLoad(skin,at,0);
   var alpha = 1.;
   if (c.a<1. && s.a<frame.optics.x) {
-    alpha = opacity(c,s.a,read_z(body_z,at));
+    alpha = opacity(c,s.a,read_z(at));
   }
   return vec4f(c.rgb+s.rgb,alpha);
 }

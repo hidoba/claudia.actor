@@ -5,7 +5,9 @@ import { compile } from './compile.js';
 const canvas = document.querySelector('canvas');
 const button = document.querySelector('#mic');
 
-const SAMPLES = 4;
+// Keep native display pixels on iOS, without the full-size 4x HDR and depth targets.
+const mobile = document.documentElement.hasAttribute('data-ios');
+const SAMPLES = mobile ? 1 : 4;
 const HDR = 'rgba16float';
 const FRAME = 0, VERTICES = 1, STATICS = 2, INDICES = 3, DRAWS = 4, STRANDS = 5, INPUT = 6, GUIDE = 7, GROOM = 8; // avatar_buffer kinds
 const STRAND_BYTES = 128;
@@ -68,6 +70,7 @@ const loading = studio ? document.querySelector('#loading') : null;
 const partCount = Number(document.documentElement.dataset.groomParts || 0);
 const groomFiles = partCount ? Array.from({length:partCount}, (_,i) => `groom-${i}.bin`) : ['groom.bin'];
 async function loadGroom() {
+  if (mobile && document.documentElement.dataset.mobileBytes) return load('groom-mobile.bin');
   const parts = await Promise.all(groomFiles.map(load));
   return parts.length === 1 ? parts[0] : new Blob(parts);
 }
@@ -140,24 +143,23 @@ const inWorker = (job, input) => new Promise((resolve, reject) => {
   worker.postMessage({ job, input });
 });
 async function decode(name) {
-  return inWorker('image', await load(name))
+  const blob = await load(name);
+  if (mobile) return createImageBitmap(blob, { premultiplyAlpha:'none', colorSpaceConversion:'none' });
+  return inWorker('image', blob)
     .catch(error => { throw Error(`${name} · ${error.message}`); });
 }
 
 // Creates everything that lives on the GPU. Returns draw(), which renders one frame at the canvas size.
-async function createRenderer() {
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) throw Error('WebGPU could not access the GPU. Check browser hardware acceleration and retry.');
-  const device = await adapter.requestDevice();
+async function createRenderer(device) {
   const { queue } = device;
-  device.lost.then(start);
 
   const images = TEXTURES.map(([, name, encoding]) => Promise.all((encoding ? [''] : ['-x', '-y', '-z', '-w'])
     .map(plane => decode(`textures/${name}${plane}.avif`))));
   const booting = core ?? boot();
   const cut = withGroom ? Promise.all([import('./groom.js'), loadGroom()]) : undefined;
-  // Surface failures even while the renderer is still waiting for shader sources.
-  Promise.all([...images, booting, cut]).catch(error => loading?.fail(error));
+  // Observe early rejections while fetching shaders. The awaits below report
+  // errors through start(), which can distinguish a lost device from a bad asset.
+  Promise.all([...images, booting, cut]).catch(() => {});
   const text = async name => [name, await (await load(`shaders/${name}.wgsl`)).text()];
   const fetched = Promise.all(['common', 'lighting', ...SHADERS].map(text));
 
@@ -187,7 +189,8 @@ async function createRenderer() {
     const code = file === 'fill' ? FILL_SHADER : sources.common + (LIT.includes(file) ? sources.lighting : '') + sources[file];
     const constants = studio && ['skin', 'eye', 'hair', 'sss', 'post', 'shutter', 'lens'].includes(file) ? { STUDIO: 1 } : undefined;
     const description = { label: `${file} ${rest.entry ?? 'vs'}`, code, constants, ...rest };
-    inWorker('pipeline', description).catch(() => {}); // compile() reports the error
+    // Each warmup worker requests its own GPU device. Use just the rendering device on iOS.
+    if (!mobile) inWorker('pipeline', description).catch(() => {}); // compile() reports the error
     return compile(device, description);
   };
   const attribute = (shaderLocation, offset, format) => ({ shaderLocation, offset, format });
@@ -239,10 +242,12 @@ async function createRenderer() {
       queue.copyExternalImageToTexture({ source }, { texture }, size);
       source.close();
     };
+    const temporary = [];
     if (encoding) copy(planes[0], texture);
     else {
       const parts = planes.map(plane => {
         const part = device.createTexture({ size, format: 'r8unorm', usage: TEXTURE_BINDING | RENDER_ATTACHMENT | COPY_DST });
+        temporary.push(part);
         copy(plane, part);
         return part;
       });
@@ -251,12 +256,13 @@ async function createRenderer() {
     const mip = await (encoding ? mipColor : mipDetail);
     for (let i = 1; i < mipLevelCount; i++) draw(mip, i, Array(4).fill(level(i - 1)));
     queue.submit([encoder.finish()]);
+    for (const part of temporary) part.destroy();
     return texture.createView();
   });
 
   // Buffers. The core never moves its own, so WASM memory is uploaded as it is.
   const surfaces = Promise.all([Promise.all(textures), compiled]);
-  surfaces.catch(error => loading?.fail(error));
+  surfaces.catch(() => {}); // awaited alongside groomReady after booting
   core = await booting;
   const { memory, avatar_buffer, avatar_buffer_len } = core;
   const buffer = (kind, usage) => device.createBuffer({ size: avatar_buffer_len(kind), usage: usage | GPUBufferUsage.COPY_DST });
@@ -277,7 +283,7 @@ async function createRenderer() {
     mipmapFilter: 'linear', maxAnisotropy: 8 });
   const comparison = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
   const groomReady = cut?.then(([{ createGroom }, packet]) =>
-    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
+    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, mobile, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
   const [[views, [shadowPipeline, background, hair, blurAcross, blurDown, post, ...materials]], groom] =
     await Promise.all([surfaces, groomReady]);
   loading?.update('Setting up the renderer…');
@@ -358,8 +364,9 @@ async function createRenderer() {
     const multisampled = format => target(format, GPUTextureUsage.TRANSIENT_ATTACHMENT ?? 0, SAMPLES);
     const resolved = () => target(HDR, TEXTURE_BINDING);
     const [color, skin, across] = [resolved(), resolved(), resolved()];
-    const resolve = resolveTarget => ({ view: multisampled(HDR), resolveTarget, loadOp: 'clear', storeOp: 'discard' });
     const store = view => ({ view, loadOp: 'clear', storeOp: 'store' });
+    const resolve = resolveTarget => SAMPLES === 1 ? store(resolveTarget)
+      : { view: multisampled(HDR), resolveTarget, loadOp: 'clear', storeOp: 'discard' };
     output = store();
     postInputs = bind(pairLayout, color, skin);
     if (groom) compositeTargets = { label: 'Scalp composite', colorAttachments:
@@ -396,8 +403,9 @@ async function createRenderer() {
     }
     document.documentElement.toggleAttribute('data-motion',!!motion);
     try {
-      const { createLens } = await import('./lens.js');
-      lens = await createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input});
+      const { createLens, depthSource } = await import('./lens.js');
+      sources.lens = depthSource(SAMPLES) + sources.lens;
+      lens = await createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input,samples:SAMPLES});
     } catch (error) {
       console.warn('Depth of field unavailable',error);
     }
@@ -466,12 +474,11 @@ async function createRenderer() {
   return draw;
 }
 
-// The canvas has the full resolution of the display. Only when the GPU keeps missing the display's frame rate does it get smaller, and it
-// grows back as soon as the next size is expected to fit.
+// The studio normally renders at display resolution. Only a lost iOS device
+// triggers the lower pixel budget for the replacement GPU context.
 const STEP = 0.85;
-// Full-canvas scaling belongs only to the original character. Claudia
-// adapts the scalp buffer independently of the face and the canvas.
 const adaptive = !studio;
+let recovering = false;
 let pace = 1000 / 60, interval = pace, scale = 1, gpuTime = Infinity, samples = 0, submitted = 0, measuring = false, frames = 0;
 function measured() {
   measuring = false;
@@ -548,8 +555,11 @@ export function frame(now) {
   if (elapsed < 250) pace += (elapsed - pace) * 0.05; // longer means loading or a hidden tab
   interval = Math.min(interval, pace); // slow frames must not relax the budget
   steer(now, elapsed / 1000);
-  input[0] = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio * scale));
-  input[1] = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio * scale));
+  const ratio = recovering && mobile
+    ? Math.min(devicePixelRatio, Math.sqrt(1000000 / Math.max(1,canvas.clientWidth*canvas.clientHeight)))
+    : devicePixelRatio * scale;
+  input[0] = Math.max(1, Math.round(canvas.clientWidth * ratio));
+  input[1] = Math.max(1, Math.round(canvas.clientHeight * ratio));
   input[2] = view.yaw;
   input[3] = view.pitch;
   input[4] = view.zoom;
@@ -579,18 +589,22 @@ const started = []; // when each unfinished frame was
 export let drawing = 0; // milliseconds until a frame is finished, on average
 function loop(now) {
   requestAnimationFrame(loop);
-  if (capturing || !draw) return;
-  if (studio ? started.length >= 2 : started.length > 2 && performance.now() - started[0] > 90) return;
+  if (capturing || !draw || starting || document.hidden) return;
+  if (studio ? started.length >= (mobile ? 1 : 2) : started.length > 2 && performance.now() - started[0] > 90) return;
   const start = performance.now();
   frame(now);
   started.push(start);
-  const hairTiming = draw.hairTiming;
-  draw.done().finally(() => {
+  const current = draw;
+  current.done().then(() => {
+    if (current !== draw) return;
     const end = performance.now();
     const cost = end - started.shift();
     drawing += (cost - drawing) * 0.1;
-    hairTiming?.(now, cost);
+    current.hairTiming?.(now, cost);
     for (const notify of afterFrame) notify(end);
+  }, () => {
+    // The device loss handler owns recovery. Never change a replacement queue.
+    if (current === draw) started.shift();
   });
 }
 
@@ -707,29 +721,64 @@ async function boot() {
   return exports;
 }
 
-// Runs at startup and again whenever the GPU device is lost.
+// Only arm recovery once the first frame settles. Never run two initializers
+// at once or restart indefinitely if a replacement device is also lost.
+let starting = false;
+function stopped(error) {
+  draw = undefined;
+  for (const worker of workers.splice(0)) worker.terminate();
+  canvas.classList.remove('ready');
+  if (loading) loading.fail(error);
+  else {
+    const notice = document.querySelector('p[role=alert]');
+    notice.hidden = false;
+    notice.textContent = `The avatar could not start: ${error.message}`;
+  }
+  console.error(error);
+}
+async function recover(info) {
+  draw = undefined;
+  started.length = 0;
+  for (const worker of workers.splice(0)) worker.terminate();
+  if (recovering) {
+    stopped(Error('The graphics device stopped twice. Close other tabs and retry.'));
+    return;
+  }
+  recovering = true;
+  console.warn('Restoring the graphics device',info.message);
+  canvas.getContext('webgpu')?.unconfigure();
+  if (document.hidden) await new Promise(resolve => document.addEventListener('visibilitychange',resolve,{once:true}));
+  await start();
+}
 async function start() {
+  starting = true;
   draw = undefined;
   const notice = document.querySelector('p[role=alert]');
+  let device, loss;
   try {
     loading?.update(core ? 'Reconnecting to the GPU…' : 'Starting WebGPU…');
     if (!isSecureContext) throw Error('WebGPU needs a secure page. Open this one over https or from localhost');
     if (!navigator.gpu) throw Error('WebGPU is unavailable. Try a current browser with hardware acceleration enabled.');
-    draw = await createRenderer();
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) throw Error('WebGPU could not access the GPU. Check browser hardware acceleration and retry.');
+    device = await adapter.requestDevice();
+    device.lost.then(info => { loss = info; });
+    const renderer = await createRenderer(device);
+    draw = renderer;
     loading?.update('Rendering the first frame…');
     frame(performance.now());
     await draw.done();
+    if (loss) return recover(loss);
+    device.lost.then(info => { if (draw === renderer) return recover(info); });
     if (opening) lightsAt ??= performance.now();
     canvas.classList.add('ready');
     loading?.update(null);
   } catch (error) {
-    draw = undefined;
-    for (const worker of workers.splice(0)) worker.terminate();
-    canvas.classList.remove('ready');
-    if (loading) loading.fail(error);
-    else notice.textContent = `The avatar could not start: ${error.message}`;
-    console.error(error);
+    if (loss) return recover(loss);
+    device?.destroy();
+    stopped(error);
   }
+  starting = false;
   notice.hidden = !!draw || !!loading;
   if (button) button.parentElement.hidden = !draw || !navigator.mediaDevices;
 }

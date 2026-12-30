@@ -89,7 +89,16 @@
 <body>
 <script>
   const claudia = document.documentElement.dataset.portrait === 'claudia';
-  if (claudia) document.title = 'Claudia · Interactive WebGPU portrait';
+  if (claudia) {
+    document.title = 'Claudia · Interactive WebGPU portrait';
+    const data = document.documentElement.dataset;
+    // iPadOS can identify itself as a Mac when requesting a desktop site.
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+      data.ios = '';
+      if (data.mobileBytes) data.downloadBytes = data.mobileBytes;
+    }
+  }
   else document.body.append(Object.assign(new Image(), { src: 'poster.avif', alt: '' }));
 </script>
 <canvas aria-label="Animated 3D portrait. Drag to look around, scroll or pinch to zoom."></canvas>

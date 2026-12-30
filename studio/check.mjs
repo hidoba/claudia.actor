@@ -169,7 +169,8 @@ assert.deepEqual(pose, fixed);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
 
 if (process.argv[3]) {
-  const { hairBudget } = await import('./groom.js');
+  const { hairBudget, compactGroom } = await import('./groom.js');
+  assert.equal(hairBudget(.5)(0,0), .5, 'phone starts at half resolution before timing data arrives');
   const budget = hairBudget();
   let time = 0, resolution;
   function simulate(ms, cost, frames) {
@@ -222,8 +223,14 @@ if (process.argv[3]) {
 
   const data = await readFile(process.argv[3]);
   const { bobDynamics } = await import('./hair-dynamics.js');
-  const dynamics = bobDynamics(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  const full = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+  const dynamics = bobDynamics(full);
+  const phone = compactGroom(full);
+  const small = bobDynamics(phone,11,23);
+  assert.deepEqual(small.slots, dynamics.slots, 'same guide for every strand');
+  for (const pose of samples) small.advance(pose);
   const lag = Math.max(...samples.map(s => dynamics.advance(s)));
+  assert.deepEqual(small.values, dynamics.values, 'same roots, midpoints, tips and guide motion');
   assert.ok(lag > .0001 && lag < .0316, 'ends follow the guide with bounded lag ' + lag);
   for (const a of [-.40,.40]) {
     const p = new Float32Array(24);
@@ -236,6 +243,9 @@ if (process.argv[3]) {
   assert.ok(dynamics.values.every(Number.isFinite));
   assert.equal(data.toString('ascii', 0, 4), 'BOB2');
   const n = data.readUInt32LE(4), wisps = data.readUInt32LE(8), clip = data.readUInt32LE(12);
+  assert.deepEqual([...new Uint32Array(phone,0,4)], [0x33424f42,n,wisps,clip]);
+  assert.equal(phone.byteLength,16+12*(clip+n*11+wisps*23));
+  assert.ok(Buffer.from(phone,16,12*clip).equals(data.subarray(16,16+12*clip)), 'same clip and pin');
   assert.deepEqual([n,wisps], [91461,7299+426]);
   const points = n * 39 + wisps * 150;
   assert.ok(clip > 0 && clip % 3 === 0);

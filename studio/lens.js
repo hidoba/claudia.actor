@@ -61,9 +61,23 @@ export function lensPyramid(width, height, limit) {
   return {w,h,levels};
 }
 
-export async function createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input}) {
+// Read the depth attachment matching the scene. The rest of the lens uses
+// the same coverage calculation for one sample and four MSAA samples.
+export function depthSource(samples) {
+  return samples === 1 ? `
+@group(2) @binding(0) var body_z: texture_depth_2d;
+fn read_z(p: vec2i) -> vec4f { return vec4f(textureLoad(body_z,p,0)); }
+` : `
+@group(2) @binding(0) var body_z: texture_depth_multisampled_2d;
+fn read_z(p: vec2i) -> vec4f {
+  return vec4f(textureLoad(body_z,p,0),textureLoad(body_z,p,1),textureLoad(body_z,p,2),textureLoad(body_z,p,3));
+}
+`;
+}
+
+export async function createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input,samples}) {
   const frag = GPUShaderStage.FRAGMENT;
-  const depth = [{binding:0,visibility:frag,texture:{sampleType:'depth',multisampled:true}}];
+  const depth = [{binding:0,visibility:frag,texture:{sampleType:'depth',multisampled:samples > 1}}];
   const texture = binding => ({binding,visibility:frag,texture:{}});
   const cut = [texture(0),{binding:1,visibility:frag,buffer:{type:'uniform'}}];
   const guide = [texture(0)];
