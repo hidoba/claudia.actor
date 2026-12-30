@@ -33,6 +33,7 @@ const Input = extern struct {
     exposure: f32 = 0, // 1..15 for an offscreen Portrait F exposure
     matte: f32 = 0, // black or white backing for strand coverage
     samples: [max_samples]f32 = @splat(0),
+    pan_y: f32 = 0, // keep the existing audio and forced-channel offsets
 };
 
 const Avatar = struct {
@@ -135,6 +136,7 @@ const Avatar = struct {
             .yaw = in.yaw,
             .pitch = in.pitch,
             .zoom = in.zoom,
+            .pan_y = if (types.studio and !exposing) in.pan_y else 0,
             .camera = @trunc(in.camera),
             .performance = stage,
             .focus = if (stage) self.take.opening[3].apply(.{ 0, -30, -75 }) else .{ 0, -30, -50 },

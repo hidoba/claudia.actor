@@ -391,13 +391,17 @@ pub const Take = struct {
                             delta[k] = @as(Vec, delta[k]) + camera.scale(d, w * mask);
                         }
                     }
-                    // Compression in the lifted cheek is missing from the
-                    // linear corner pulls. Shape it in bind space so the
-                    // surface normals, attached fuzz and side view agree.
+                    // The live GNM controls already lift the cheek. The two
+                    // captured mouth shapes include that motion as well. Fade
+                    // their overlap on the cheek before adding the local folds.
                     if (i == 0 and (j == 1 or j == 2)) {
                         for (part.vertices, part.statics, delta) |v, st, *d| {
                             const x = @abs(v.pos[0]);
                             const y = v.pos[1];
+                            const overlap = @import("root").cheekWeight(v.pos);
+                            d[0] *= 1 - 0.96 * overlap;
+                            d[1] *= 1 - 0.72 * overlap;
+                            d[2] -= overlap * @max(0, d[2]);
                             if (x > 64 or y < -90 or y > -22 or v.pos[2] < -32) continue;
                             const front = std.math.clamp((v.pos[2] + 32) / 22, 0, 1);
                             const strength = @as(f32, if (j == 1) 1.0 else 0.54) * front;
@@ -413,10 +417,7 @@ pub const Take = struct {
                             const pad = oval(x - 28, y + 75, 12.8, 10.1);
                             const mound = oval(x - 35, y + 61, 6, 9);
                             d[0] += sign * strength * (1.38 * corner + 0.50 * cheek - 0.94 * dimple - 0.86 * outer + 0.60 * pad);
-                            d[1] += strength * (0.33 * corner + 4.7 * cheek + 0.80 * fold + 1.1 * dimple);
-                            // Reduce only the forward component of the captured smile
-                            // before adding the local folds. Preserve the cheek lift.
-                            d[2] -= 0.18 * cheek * front * @max(0, d[2]);
+                            d[1] += strength * (0.33 * corner + 1.65 * cheek + 0.80 * fold + 1.1 * dimple);
                             d[2] += strength * (-1.42 * fold - 2.1 * dimple - 1.70 * outer + 1.25 * mound + 3.92 * pad);
                             // Keep the wet line together. Redistribute the
                             // volume on either side as the lips stretch.
@@ -487,7 +488,7 @@ pub const Take = struct {
                         const lip = oval(x, y + 67, 25, 10);
                         const lower = oval(x, y + 74, 13, 4);
                         d[0] = sign * w * (0.51 * cheek + 1.17 * wing - 0.82 * outer - 0.47 * inner - 1.36 * corner);
-                        d[1] = w * (2.12 * cheek + 1.45 * wing + 1.50 * pad + 2.84 * corner + 2.06 * lip - 0.27 * oval(x, y + 67, 5.3, 5));
+                        d[1] = w * (0.76 * cheek + 1.45 * wing + 1.50 * pad + 2.84 * corner + 2.06 * lip - 0.27 * oval(x, y + 67, 5.3, 5));
                         d[2] = w * (1.03 * pad - 1.19 * fold - 0.73 * inner - 1.54 * outer - 2.05 * corner - 0.28 * lip + 0.99 * lower);
                     }
                     try shapes.append(temp, .{ .channel = @fromBackingInt(rank + 7), .first = 0, .delta = tuck });

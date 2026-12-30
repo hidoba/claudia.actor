@@ -13,7 +13,7 @@ zig build -Dhair install test
 python3 -m http.server 8077 --bind 127.0.0.1 --directory zig-out/claudia-hair
 ```
 
-Open [Claudia with hair](http://127.0.0.1:8077/). Drag to orbit around the initial head position. Scroll or pinch to zoom. For the recorded performance, use the [v10 build](#studio-v10-performance).
+Open [Claudia with hair](http://127.0.0.1:8077/). Drag to orbit around the initial head position. Right-drag up or down to reframe vertically. Scroll or pinch to zoom. For the recorded performance, use the [v10 build](#studio-v10-performance).
 
 To leave scalp hair and the clip out of the download, use the smaller build.
 
@@ -160,7 +160,7 @@ python3 -B -c 'import sys,json;sys.path.insert(0,"studio");import pack;print(jso
 - `--work` holds the gs175 rig package and blink exports, the studio165 normal, the corrected `studio174/Skin167_B6.png` base color, the assembled170 torso transform, the cycles171 UV, material and garment exports, and the Brows167C, Sweep164 and VellusFace curves. The packer only reads these files.
 - `--micro` contains the MetaHuman skin tiles `T_SkinMicro3_N.png` and `T_skinMicro3_CAV.png` exported at the native 1024 × 1024 resolution. An underscore and export hash before the extension are also accepted.
 
-The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 62 named facial channels as sparse offsets. Eight channels move the eyelids with the gaze. The idle guide and expressions operate on that linear blend. Nonlinear corrective shapes from combined MetaHuman expressions can look different. The performance build places the live rig at the opening spine, neck and head transforms. The same camera covers idle, interaction and the entire take. The studio flash and shadow projection stay fixed when the viewer orbits the camera.
+The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 62 named facial channels as sparse offsets. Eight channels move the eyelids with the gaze. The idle guide and expressions operate on that linear blend. During setup, the rig reduces the overlapping cheek motion in the GNM controls and captured smile shapes. The eyelids and wrinkle maps keep their original expression signals. Nonlinear corrective shapes from combined MetaHuman expressions can look different. The performance build places the live rig at the opening spine, neck and head transforms. The same camera covers idle, interaction and the entire take. The studio flash and shadow projection stay fixed when the viewer orbits the camera.
 
 The studio packer fills Claudia's screen-left cheek hollow to the depth of the opposite cheek in the neutral mesh. It carries the fine facial hairs with the surface and rebuilds the skin normals and ambient occlusion. Rebuild `core/claudia.bin` to apply the adjustment to both live and recorded poses. Existing motion and texture packs still work.
 

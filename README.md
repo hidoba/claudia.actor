@@ -15,6 +15,7 @@ Use a WebGPU browser with hardware acceleration enabled. The loading bar shows t
 | Action | What to look for |
 | --- | --- |
 | Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Watch the reflections move across the eyes. |
+| Hold the right mouse button and drag up or down | Move the portrait vertically while keeping the same angle and zoom. |
 | Select **Play v10** | A ten-second performance plays with synchronized audio. Pause or scrub to inspect a pose from another angle. |
 | Select the return arrow | Claudia blends back into the six-take idle loop. The camera stays where you left it. |
 | Open **Controls** | Set the aperture and strand count, toggle depth of field or motion blur, and compare automatic and native hair resolution. |

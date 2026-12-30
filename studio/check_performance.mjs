@@ -151,7 +151,7 @@ const skull = buffer(8);
 const cheekVertices = [11414, 16404];
 const cheekPosition = (v, axis) => [0,1,2].reduce((sum,j) =>
   sum + skull[axis+j]*(mesh[6*v+j]-skull[12+j]),0);
-const restCheeks = cheekVertices.map(v => [cheekPosition(v,4),cheekPosition(v,8)]);
+const restCheeks = cheekVertices.map(v => [cheekPosition(v,0),cheekPosition(v,4),cheekPosition(v,8)]);
 const pivot = [0,1,2].map(i => skull[12+i] - 30*skull[4+i] - 75*skull[8+i]);
 function project() {
   const clip = i => pivot.reduce((s,x,j) => s + x*frame[4*j+i], frame[12+i]);
@@ -214,6 +214,18 @@ avatar_update(0);
 const orbit = stage();
 assert.notDeepEqual(orbit,initial);
 assert.ok(project().every((v,i) => Math.abs(v-start[i]) < 1e-5), 'orbit and zoom keep the original pivot');
+// A vertical drag translates the image at any zoom without rotating the head.
+const unpanned = project(), fixedCamera = frame.slice(32,35), fixedSkull = skull.slice(0,16);
+input[input.length-1] = .125;
+avatar_update(0);
+const panned = project();
+assert.ok(Math.abs(unpanned[0]-panned[0]) < 1e-5);
+assert.ok(Math.abs(unpanned[1]-panned[1]-.25*input[4]) < 1e-5);
+assert.deepEqual(frame.slice(32,35), fixedCamera);
+assert.deepEqual(skull.slice(0,16), fixedSkull);
+input[input.length-1] = 0;
+avatar_update(0);
+assert.deepEqual(stage(), orbit);
 const turns = [], lids = [], shoulders = [];
 for (let i=0; i<110; i++) {
   idle(i/10,guide,input);
@@ -318,11 +330,16 @@ for(let i=0;i<count;i++){
     sum + skull[j]*(mesh[9271*6+j]-mesh[8029*6+j]),0));
   assert.ok(cornerWidth < 70.1, 'bounded smile at '+i);
   for (const [k,v] of cheekVertices.entries()) {
-    const advance = cheekPosition(v,8)-restCheeks[k][1];
-    assert.ok(advance < 7, 'cheek projects too far on side '+k+' at '+i);
+    const [x,y,z] = restCheeks[k];
+    const rise = cheekPosition(v,4)-y, advance = cheekPosition(v,8)-z;
+    assert.ok(advance < 4.2 && rise < 8, 'excessive cheek movement on side '+k+' at '+i);
+    if (i===245) {
+      assert.ok(Math.abs(cheekPosition(v,0)-x) < 4.3, 'wide smile keeps the side profile');
+      assert.ok(advance < 1.8, 'smile shapes do not double the forward motion');
+    }
     if (i===compression) {
-      assert.ok(advance > 3 && advance < 5, 'natural cheek depth during compression');
-      assert.ok(cheekPosition(v,4)-restCheeks[k][0] > 11, 'smile still lifts the cheek');
+      assert.ok(advance > .3 && advance < 1.7, 'natural cheek depth during compression');
+      assert.ok(rise > 4 && rise < 7, 'smile still lifts the cheek');
       assert.ok(frame[108+k] > .9 && frame[110+k] > .3, 'smiling eye wrinkle drivers retained');
     }
   }
@@ -421,3 +438,12 @@ lensPose(closest,Math.PI);
 let nearestSkin = Infinity;
 for(let i=0;i<6*26050;i+=6) nearestSkin = Math.min(nearestSkin,axial(mesh[i],mesh[i+1],mesh[i+2]));
 assert.ok(nearestSkin>frame[112] && nearestSkin-frame[112]<2.1,'rear shoulders inside skin coverage range');
+
+// In the three-quarter smile these landmarks run from the high cheek to
+// the mouth. A reversal along the outline produces a second visible bump.
+lensPose(245,-.58);
+const outline = [13520,13510,13509,11193,11185,11158].map(v => {
+  const [x,y,z] = mesh.subarray(v*6,v*6+3);
+  return (frame[0]*x + frame[4]*y + frame[8]*z + frame[12])/axial(x,y,z);
+});
+assert.ok(outline.every((x,i) => !i || x > outline[i-1]), 'continuous smiling cheek contour');

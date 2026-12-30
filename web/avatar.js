@@ -488,8 +488,8 @@ function measured() {
 const FOLLOW = 20, GLIDE = 5, RETURN = 0.7; // per second
 const pointers = new Map(); // that hold the head
 const clampPitch = pitch => Math.min(0.6, Math.max(-0.6, pitch));
-export const view = { yaw: 0, pitch: 0, zoom: 1 };
-const goal = { yaw: 0, pitch: 0, zoom: 1 };
+export const view = { yaw: 0, pitch: 0, zoom: 1, panY: 0 };
+const goal = { ...view };
 const speed = { yaw: 0, pitch: 0 }; // radians per second
 let released = 0; // when the viewer let go. Infinity: he stays as he is
 // Turns him the short way, and keeps him there until the viewer drags.
@@ -554,6 +554,7 @@ export function frame(now) {
   input[2] = view.yaw;
   input[3] = view.pitch;
   input[4] = view.zoom;
+  if (studio) input[input.length - 1] = view.panY;
   if (conversation.attentive) {
     input[5] = input[6] = 0;
     input[7] = 1;
@@ -599,7 +600,8 @@ function loop(now) {
   });
 }
 
-// Drag to orbit, wheel or pinch to zoom. The eyes follow the pointer.
+// Right-drag reframes Claudia vertically. Left-drag orbits and pinch zooms.
+if (studio) canvas.addEventListener('contextmenu', event => event.preventDefault());
 const spread = () => {
   const [a, b] = pointers.values();
   return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -623,6 +625,11 @@ canvas.onpointermove = event => {
   const before = pointers.size > 1 && spread();
   pointers.set(event.pointerId, event);
   if (before) return zoomBy(spread() / before);
+  if (studio && (event.buttons & 2)) {
+    const dy = (event.clientY - previous.clientY) / (canvas.clientHeight * goal.zoom);
+    goal.panY = Math.max(-.45, Math.min(.45, goal.panY + dy));
+    return;
+  }
   goal.yaw += (event.clientX - previous.clientX) * 0.005;
   goal.pitch = clampPitch(goal.pitch + (event.clientY - previous.clientY) * 0.005);
 };
@@ -651,7 +658,7 @@ addEventListener('gesturechange', event => {
 
 // Sound for the lips: mic.js sends 16 kHz mono chunks from the audio thread, which wait in the input buffer for the next update.
 export const hear = ({ data }) => {
-  if (input[10] + data.length > input.length - 16) input[10] = 0; // nothing is drawing, keep the newest
+  if (input[10] + data.length > input.length - 17) input[10] = 0; // nothing is drawing, keep the newest
   input.set(data, 16 + input[10]);
   input[10] += data.length;
 };

@@ -12,6 +12,17 @@ comptime {
     if (is_claudia) _ = @import("main.zig");
 }
 
+// Feather the cheek between the orbital rim and the smile fold in bind
+// space. The lower edge stays clear of the lips and dimples.
+pub fn cheekWeight(pos: [3]f32) f32 {
+    const x = @abs(pos[0]);
+    const y = pos[1];
+    if (x < 14 or x > 67 or y > -12 or y < -71 or pos[2] < -34) return 0;
+    const edge = 65 + 6 * ramp((x - 27) / 13);
+    return ramp((x - 14) / 24) * ramp((67 - x) / 16) * ramp((pos[2] + 34) / 21) *
+        ramp((-y - 12) / 20) * ramp((edge + y) / (edge - 35));
+}
+
 pub const Reader = struct {
     data: []const u8,
 
@@ -77,6 +88,19 @@ pub const Reader = struct {
             for (records) |record| {
                 for (&delta[record.vertex - first], record.xyz) |*d, value| d.* = @as(f32, @floatFromInt(value)) / 512;
             }
+            // Fit the extent of the cheek on Claudia's smile shapes without
+            // changing the GNM signals that drive eyelids and wrinkle detail.
+            if (material == .skin and statics[0].uv[0] >= 0) switch (channel) {
+                .cheek_raiser_l, .cheek_raiser_r, .cheek_puff_l, .cheek_puff_r, .lip_corner_puller_l, .lip_corner_puller_r, .dimpler_l, .dimpler_r => {
+                    for (delta, first..) |*d, k| {
+                        const w = cheekWeight(vertices[k].pos);
+                        d[0] *= 1 - 0.63 * w;
+                        d[1] *= 1 - 0.43 * w;
+                        d[2] -= 0.75 * w * @max(0, d[2]);
+                    }
+                },
+                else => {},
+            };
             m.* = .{ .channel = channel, .first = first, .delta = delta };
         }
         return .{ .material = material, .vertices = vertices, .statics = statics, .indices = indices, .head_weight = weights, .morphs = shapes };

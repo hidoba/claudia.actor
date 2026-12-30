@@ -93,6 +93,7 @@ pub const Shot = struct {
     yaw: f32,
     pitch: f32,
     zoom: f32,
+    pan_y: f32 = 0, // fraction of the full frame height at 1x, positive down
     /// 0 = orbit, 1..5 = reference view (4 = profile, 5 = back).
     camera: u32,
     performance: bool = false,
@@ -117,7 +118,9 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const c = rest.apply(focus);
     // Only the moving take uses the off-centre 960 px film gate.
     const shift_y = if (take) 40.0 / 960.0 else @as(f32, if (orbit) 2 * lower else 0);
-    const shift = [2]f32{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y };
+    // Shift the film gate, keeping the orbit pivot, focus depth and gaze fixed.
+    const pan = if (orbit) 2 * zoom * shot.pan_y else 0;
+    const shift = [2]f32{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y + pan };
     inline for (.{ view.x, view.y, view.z, view.t }, 0..) |axis, i| {
         frame.view_proj[4 * i ..][0..4].* = .{
             zoom * sx * axis[0] + shift[0] * axis[2],
