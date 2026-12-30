@@ -172,8 +172,10 @@
 </script>
 <script type="module">
   try {
-    await import('./avatar.js');
-    await import('./panel.js');
+    // Safari can resolve imports in inline modules against the page URL,
+    // bypassing the versioned <base> that contains the renderer.
+    await import(new URL('avatar.js', document.baseURI).href);
+    await import(new URL('panel.js', document.baseURI).href);
   } catch (error) {
     if (!claudia) throw error;
     document.querySelector('#loading').fail(error);
