@@ -49,6 +49,8 @@ const Avatar = struct {
     rig: Rig,
     groom: if (types.studio) @import("root").GroomPose else void,
     hair: Hair,
+    gpu_fibres: bool,
+    head_position: camera.Vec,
     /// The hair grows on the first skin part, which leads the vertex stream.
     skin_len: usize,
     skin_end: usize, // includes the neck and shoulders
@@ -112,10 +114,41 @@ const Avatar = struct {
         self.deform = try .init(gpa, scratch, parts.items);
         self.rig = .{};
         if (types.studio) self.groom = .{};
+        self.gpu_fibres = false;
         self.input = .{};
         self.frame = std.mem.zeroes(types.Frame);
         camera.light(&self.frame, self.vertices[0..vertex_count]);
         self.update(0);
+    }
+
+    fn placeCamera(self: *Avatar, stage: bool, exposing: bool) camera.Affine {
+        const in = &self.input;
+        return camera.place(&self.frame, .{
+            .width = in.width,
+            .height = in.height,
+            .yaw = in.yaw,
+            .pitch = in.pitch,
+            .zoom = in.zoom,
+            .pan_y = if (types.studio and !exposing) in.pan_y else 0,
+            .camera = @trunc(in.camera),
+            .performance = stage,
+            .focus = if (has_take and stage) self.take.opening[3].apply(.{ 0, -30, -75 }) else .{ 0, -30, -50 },
+        });
+    }
+
+    fn trackDepth(self: *Avatar, view: camera.Affine) void {
+        // SSS uses partial coverage to recognize silhouette pixels.
+        // From behind, even the fully covered shoulders can be closer
+        // than the eyes by several hundred mm. Bound all posed skin.
+        var closest: f32 = 3000;
+        for (self.vertices[0..self.skin_end]) |v| {
+            closest = @min(closest, -view.apply(v.pos)[2]);
+        }
+        self.frame.optics[0] = closest - 2; // include half-float depth rounding
+    }
+
+    fn scaleAtHead(self: *Avatar, view: camera.Affine) void {
+        self.frame.params[1] *= view.t[2] / view.apply(self.head_position)[2];
     }
 
     fn update(self: *Avatar, dt_seconds: f32) void {
@@ -130,17 +163,7 @@ const Avatar = struct {
         const portrait = types.studio and !playing and in.freeze == 1;
         const exposing = portrait and in.exposure >= 1 and in.exposure <= 15;
         const stage = has_take and in.camera == 0 and !exposing;
-        const view = camera.place(frame, .{
-            .width = in.width,
-            .height = in.height,
-            .yaw = in.yaw,
-            .pitch = in.pitch,
-            .zoom = in.zoom,
-            .pan_y = if (types.studio and !exposing) in.pan_y else 0,
-            .camera = @trunc(in.camera),
-            .performance = stage,
-            .focus = if (stage) self.take.opening[3].apply(.{ 0, -30, -75 }) else .{ 0, -30, -50 },
-        });
+        const view = self.placeCamera(stage, exposing);
         const samples = in.samples[0..@min(@as(usize, @trunc(@max(in.sample_count, 0))), max_samples)];
         in.sample_count = 0; // consumed, so a frame without new audio does not hear it again
         self.rig.mood = @trunc(std.math.clamp(in.mood, 0, 255));
@@ -169,14 +192,7 @@ const Avatar = struct {
             self.rig.pupil += (3.32 - self.rig.pupil) * amount;
         } else self.deform.run(&pose, self.vertices);
         if (types.studio) {
-            // SSS uses partial coverage to recognize silhouette pixels.
-            // From behind, even the fully covered shoulders can be closer
-            // than the eyes by several hundred mm. Bound all posed skin.
-            var closest: f32 = 3000;
-            for (self.vertices[0..self.skin_end]) |v| {
-                closest = @min(closest, -view.apply(v.pos)[2]);
-            }
-            frame.optics[0] = closest - 2; // include half-float depth rounding
+            self.trackDepth(view);
             const hair_pose = if (has_take) self.take.hair else pose.head;
             self.groom.update(hair_pose, if (!playing and in.freeze != 0 and !idle) -1 else dt);
         }
@@ -187,8 +203,9 @@ const Avatar = struct {
             const to_flash = camera.flash - self.take.opening[3].apply(centre);
             break :blk camera.dot(to_flash, to_flash);
         } else 0;
-        if (stage) frame.params[1] *= view.t[2] / view.apply(pose.head.t)[2];
-        self.hair.update(self.vertices[0..self.skin_len], self.strands);
+        self.head_position = pose.head.t;
+        if (stage) self.scaleAtHead(view);
+        if (!self.gpu_fibres) self.hair.update(self.vertices[0..self.skin_len], self.strands);
         for (types.eye_center, self.rig.gaze, &frame.eye, &frame.gaze, frame.sh[0..2], [2][2]types.Channel{ .{ .eyes_closed_r, .lid_tightener_r }, .{ .eyes_closed_l, .lid_tightener_l } }, 0..) |center, gaze, *eye, *out, *sh, lids, i| {
             const at = pose.head.apply(center);
             eye.* = .{ at[0], at[1], at[2], types.eye_radius };
@@ -247,6 +264,7 @@ const Avatar = struct {
             6 => std.mem.asBytes(&self.input),
             7 => std.mem.asBytes(&self.rig.guide),
             8 => if (types.studio) std.mem.asBytes(&self.groom.uniform) else &.{},
+            9 => if (types.studio) @constCast(std.mem.sliceAsBytes(self.hair.strands)) else &.{},
             else => &.{},
         };
     }
@@ -276,8 +294,23 @@ export fn avatar_init() void {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     avatar.init(arena.allocator(), std.heap.page_allocator) catch @panic("out of memory");
 }
+// Opt in only after the GPU pipeline and its static inputs are available.
+export fn avatar_gpu_fibres(enabled: u32) void {
+    // Device recovery can happen during a pause, with no new pose to solve.
+    if (avatar.gpu_fibres and enabled == 0) avatar.hair.update(avatar.vertices[0..avatar.skin_len], avatar.strands);
+    avatar.gpu_fibres = types.studio and enabled != 0;
+}
 export fn avatar_update(dt_seconds: f32) void {
     avatar.update(dt_seconds);
+}
+// Reframe the held studio pose without updating gaze, pupil, skin or animation clocks.
+export fn avatar_reframe() void {
+    if (has_take) {
+        const stage = avatar.input.camera == 0;
+        const view = avatar.placeCamera(stage, false);
+        avatar.trackDepth(view);
+        if (stage) avatar.scaleAtHead(view);
+    }
 }
 export fn avatar_buffer(kind: u32) [*]u8 {
     return avatar.buffer(kind).ptr;

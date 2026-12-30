@@ -9,7 +9,7 @@ const button = document.querySelector('#mic');
 const mobile = document.documentElement.hasAttribute('data-ios');
 const SAMPLES = mobile ? 1 : 4;
 const HDR = 'rgba16float';
-const FRAME = 0, VERTICES = 1, STATICS = 2, INDICES = 3, DRAWS = 4, STRANDS = 5, INPUT = 6, GUIDE = 7, GROOM = 8; // avatar_buffer kinds
+const FRAME = 0, VERTICES = 1, STATICS = 2, INDICES = 3, DRAWS = 4, STRANDS = 5, INPUT = 6, GUIDE = 7, GROOM = 8, ROOTS = 9; // avatar_buffer kinds
 const STRAND_BYTES = 128;
 const TEAR = 2;
 const MATERIALS = [['skin', 'fs'], ['eye', 'fs'], ['eye', 'fs_tear'], ['mouth', 'fs'], // indexed by types.Material
@@ -17,7 +17,7 @@ const MATERIALS = [['skin', 'fs'], ['eye', 'fs'], ['eye', 'fs_tear'], ['mouth', 
 const LIT = ['background', 'skin', 'eye', 'mouth', 'clothes', 'hair']; // files that also use lighting.wgsl
 const SHADERS = ['shadow', ...LIT, 'sss', 'post'];
 const withGroom = document.documentElement.hasAttribute('data-groom');
-if (withGroom) SHADERS.push('groom','groom_depth','velocity','shutter','lens');
+if (withGroom) SHADERS.push('fibres','groom_light','groom','groom_depth','velocity','shutter','lens');
 let blur = true;
 export const lensSettings = { mode:'poisson', aperture:4 };
 export function motionBlur(enabled) { blur = enabled; }
@@ -78,8 +78,8 @@ function downloaded(count) {
 }
 // Start the guide, curves and soundtrack together. The complete performance
 // is embedded in avatar.wasm and the first frame waits for the idle curves.
-const idleReady = studio && Promise.all([import('./idle.js'), load('idle.bin')])
-  .then(async ([m,blob]) => m.idleSampler(await blob.arrayBuffer()))
+const idleReady = studio && Promise.all([import('./idle.js'), load('idle.bin'), import('./packets.js')])
+  .then(async ([m,blob,codec]) => m.idleSampler(await codec.decodePacket(blob)))
   .catch(error => error);
 export const studioAudio = document.documentElement.hasAttribute('data-performance')
   && load('performance.wav').catch(() => null);
@@ -258,7 +258,7 @@ async function createRenderer(device) {
   const { memory, avatar_buffer, avatar_buffer_len } = core;
   const buffer = (kind, usage) => device.createBuffer({ size: avatar_buffer_len(kind), usage: usage | GPUBufferUsage.COPY_DST });
   const frame = buffer(FRAME, GPUBufferUsage.UNIFORM);
-  const vertices = buffer(VERTICES, GPUBufferUsage.VERTEX | (withGroom ? GPUBufferUsage.COPY_SRC : 0));
+  const vertices = buffer(VERTICES, GPUBufferUsage.VERTEX | (withGroom ? GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE : 0));
   const statics = buffer(STATICS, GPUBufferUsage.VERTEX);
   const indices = buffer(INDICES, GPUBufferUsage.INDEX);
   const strands = buffer(STRANDS, GPUBufferUsage.STORAGE);
@@ -267,6 +267,33 @@ async function createRenderer(device) {
   upload(indices, INDICES);
   const strandCount = avatar_buffer_len(STRANDS) / STRAND_BYTES;
 
+  // The GNM deformer already uploads all skin vertices. Use those same
+  // vertices for lashes, brows and peach fuzz instead of a second stream.
+  let poseFibres;
+  if (withGroom && !recovering && new URLSearchParams(location.search).get('fibres') !== 'cpu') {
+    try {
+      if (avatar_buffer_len(ROOTS) !== strandCount*144) throw Error('Wrong facial hair layout');
+      const module = device.createShaderModule({label:'Facial hair anchors',code:sources.fibres});
+      const compute = await device.createComputePipelineAsync({
+        label:'Pose facial hair',layout:'auto',compute:{module,entryPoint:'pose_fibres'},
+      });
+      const roots = buffer(ROOTS,GPUBufferUsage.STORAGE);
+      upload(roots,ROOTS);
+      const group = device.createBindGroup({layout:compute.getBindGroupLayout(0),
+        entries:[vertices,roots,strands].map((buffer,binding)=>({binding,resource:{buffer}}))});
+      poseFibres = encoder => {
+        const pass = encoder.beginComputePass({label:'Pose facial hair'});
+        pass.setPipeline(compute);
+        pass.setBindGroup(0,group);
+        pass.dispatchWorkgroups(Math.ceil(strandCount/64));
+        pass.end();
+      };
+    } catch (error) {
+      console.warn('Using CPU facial hair',error);
+    }
+  }
+  core.avatar_gpu_fibres(poseFibres ? 1 : 0);
+
   const shadowMap = device.createTexture({ size: [2048, 2048], format: 'depth32float',
     usage: RENDER_ATTACHMENT | TEXTURE_BINDING }).createView();
   const anisotropic = device.createSampler({ addressModeU: 'repeat', addressModeV: studio ? 'repeat' : 'clamp-to-edge',
@@ -274,7 +301,8 @@ async function createRenderer(device) {
     mipmapFilter: 'linear', maxAnisotropy: 8 });
   const comparison = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
   const groomReady = cut?.then(([{ createGroom }, packet]) =>
-    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, mobile, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
+    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, mobile, frame, recovering,
+      source:sources.common+sources.lighting+sources.groom+sources.groom_light, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
   const [[views, [shadowPipeline, background, hair, blurAcross, blurDown, post, ...materials]], groom] =
     await Promise.all([surfaces, groomReady]);
   loading?.update('Setting up the renderer…');
@@ -403,7 +431,9 @@ async function createRenderer(device) {
     document.documentElement.toggleAttribute('data-lens',!!lens);
   }
   for (const worker of workers.splice(0)) worker.terminate();
-  const draw = (plate = null, now = performance.now()) => {
+  let posed = false;
+  const draw = (plate = null, now = performance.now(), hold = false) => {
+    const refresh = !hold || !posed;
     if (!plate && (canvas.width !== width || canvas.height !== height)) resize();
     const focus = !!lens && !plate && lensSettings.mode !== 'off' && Math.max(width,height) > 1;
     lens?.prepare(focus ? lensSettings.aperture : 0,now);
@@ -415,14 +445,19 @@ async function createRenderer(device) {
       else queue.writeBuffer(frame,0,openingLights(cueFrame,uniforms,elapsed));
     }
     if (!opening || plate) upload(frame, FRAME);
-    upload(vertices, VERTICES);
-    upload(strands, STRANDS);
+    if (refresh) {
+      upload(vertices, VERTICES);
+      if (!poseFibres) upload(strands, STRANDS);
+      posed = true;
+    }
     if (groom) {
-      cutPose[19] = groom.prepare(width,height,plate,cutPose,focus);
+      cutPose[19] = groom.prepare(width,height,plate,cutPose,focus,uniforms,input[4],!refresh);
       upload(groom.pose, GROOM);
     }
     output.view = plate?.view ?? context.getCurrentTexture().createView();
     const encoder = device.createCommandEncoder();
+    if (refresh) poseFibres?.(encoder);
+    groom?.light(encoder);
     const moving = motion?.prepare(encoder, plate, drawScreen);
     for (let i = 0; i < passes.length; i++) {
       let render = passes[i][1];
@@ -527,6 +562,8 @@ export let input; // buffer kind 6
 export let guide; // buffer kind 7: leads his head and face
 export const beforeFrame = new Set(); // functions to call before each update with its time, such as one that writes the guide
 export const afterFrame = new Set(); // notified when the GPU finishes a submitted frame
+// A paused scrub can request a single new sample without restarting either clock.
+export const movement = { paused: false, sample: false };
 let last = 0;
 let capturing = false;
 export async function renderPortrait() {
@@ -562,13 +599,20 @@ export function frame(now) {
   if (canvas.width !== input[0]) canvas.width = input[0];
   if (canvas.height !== input[1]) canvas.height = input[1];
   for (const prepare of beforeFrame) prepare(now);
-  if (idleSampler && input[9] === 3 && input[12] < 1) {
-    idleTime += Math.min(elapsed, 100) / 1000;
-    idleSampler(idleTime, guide, input, !pointers.size);
+  const hold = movement.paused && !movement.sample;
+  if (hold) {
+    core.avatar_reframe();
+  } else {
+    const dt = movement.paused ? 0 : elapsed / 1000;
+    if (idleSampler && input[9] === 3 && input[12] < 1) {
+      idleTime += Math.min(dt, .1);
+      idleSampler(idleTime, guide, input, !pointers.size);
+    }
+    core.avatar_update(dt);
+    movement.sample = false;
   }
-  core.avatar_update(elapsed / 1000);
   const start = performance.now();
-  draw(null,now);
+  draw(null,now,hold);
   if (!adaptive || measuring || ++frames % 8) return;
   measuring = true;
   submitted = start;

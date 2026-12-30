@@ -22,7 +22,18 @@ const Kind = enum(u8) { fuzz, brow, lash, stubble, shut_lash };
 const Edge = [3]u32;
 /// Points are in the Frame of a skin edge, w as in pack(). The first lies straight below the second, inside the skin, which gives the
 /// shader the skin normal.
-const Rooted = struct { look: Vec4, points: [point_count]Vec4, edge: Edge };
+// Storage layout for the optional WebGPU pass in fibres.wgsl.
+const Rooted = struct {
+    look: Vec4,
+    points: [point_count]Vec4,
+    edge: Edge,
+    _pad: u32 = 0,
+};
+comptime {
+    if (types.studio and (@sizeOf(Rooted) != 144 or @offsetOf(Rooted, "look") != 0 or
+        @offsetOf(Rooted, "points") != 16 or @offsetOf(Rooted, "edge") != 128))
+        @compileError("Unexpected facial hair layout");
+}
 
 pub const Hair = struct {
     /// In drawing order. They are blended, so what lies on top comes last.

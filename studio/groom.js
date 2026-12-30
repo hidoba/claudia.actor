@@ -57,6 +57,7 @@ export function hairBudget(initial = 1) {
   };
 }
 
+import { decodePacket } from './packets.js';
 import { bobDynamics } from './hair-dynamics.js';
 
 // Eight bytes per control. The last byte holds a material at the root
@@ -119,8 +120,108 @@ export function startupDensity(requested) {
 const strandChoice = startupDensity(Number(new URLSearchParams(globalThis.location?.search).get('strands')));
 globalThis.document?.addEventListener('visibilitychange', strandChoice.reset);
 
-export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile }) {
-  const blob = await packet.arrayBuffer();
+// Build a small CPU lookup for the opaque ribbons. Store each strand's
+// maximum segment length (in mm, rounded up) in the spare slot bits so a
+// point can be rejected only when its two neighbours also miss the view.
+export function ribbonIndex(ribbons, slots, clip, count, samples, pool) {
+  const pos = new Int16Array(ribbons);
+  const x = new Float32Array(pool), z = new Float32Array(pool);
+  let p = clip*6;
+  for (let i=1;i<slots.length;i++) {
+    const n=samples[+(i>count)];
+    let cx=pos[p], cz=pos[p+2], max2=0;
+    p+=6;
+    for (let k=1;k<n;k++,p+=6) {
+      const dx=pos[p]-pos[p-6], dy=pos[p+1]-pos[p-5], dz=pos[p+2]-pos[p-4];
+      max2=Math.max(max2,dx*dx+dy*dy+dz*dz);
+      cx+=pos[p];
+      cz+=pos[p+2];
+    }
+    slots[i]=(slots[i]&65535) | (Math.ceil(Math.sqrt(max2)/128)<<16);
+    if (i<=pool) {
+      x[i-1]=cx/(128*n);
+      z[i-1]=cz/(128*n);
+    }
+  }
+  if (!pool) return null;
+  // Sorting changes only when the camera crosses a sector or the number
+  // of active solids changes. Always sort the same prefix at a given density.
+  const bins=new Uint32Array(512), keys=new Uint16Array(pool), ids=new Uint32Array(pool);
+  let lastCount=0, angle;
+  return (frame,head,active) => {
+    const depth = j => frame[3]*head[j]+frame[7]*head[j+1]+frame[11]*head[j+2];
+    const theta=Math.atan2(depth(0),depth(8));
+    const step=Math.PI/8;
+    if (lastCount===active && Math.cos(theta-angle)>Math.cos(.6*step)) return null;
+    lastCount=active;
+    angle=Math.round(theta/step)*step;
+    const dx=Math.sin(angle), dz=Math.cos(angle);
+    bins.fill(0);
+    for (let i=0;i<active;i++) {
+      const key=Math.max(0,Math.min(511, Math.floor(256+dx*x[i]+dz*z[i])));
+      keys[i]=key;
+      bins[key]++;
+    }
+    let base=0;
+    for (let i=0;i<bins.length;i++) {
+      const n=bins[i];
+      bins[i]=base;
+      base+=n;
+    }
+    for (let i=0;i<active;i++) ids[bins[keys[i]]++]=i+1;
+    return ids.subarray(0,active);
+  };
+}
+
+// A rest-space sphere covers both neighbouring points, the maximum live
+// guide displacement and the wider antialiased edge. Clip plane normals
+// convert this margin to homogeneous clip units without a perspective divide.
+export function cropBounds(frame,head,lag,scale) {
+  const norm = (k,s) => Math.hypot(frame[k]+s*frame[3],frame[k+4]+s*frame[7],frame[k+8]+s*frame[11]);
+  // The guide interpolation is bounded by the sum of its two absolute
+  // weights (at most two). A strand radius at 30% density is below .5 mm.
+  head[18]=2000*lag + .55 + .5/Math.max(.001,frame[101]*scale);
+  head[22]=Math.max(norm(0,1),norm(0,-1))*1.001;
+  head[23]=Math.max(norm(1,1),norm(1,-1))*1.001;
+}
+
+// A compute pass can amortize the glint calculation across both ribbon edges.
+// Its extra memory traffic can cost more than the work it replaces, so keep it
+// independently selectable for measurement.
+async function lightCache(device, source, constants, frame, pose, data, dynamics) {
+  const count = data.size/12 - constants.CLIP;
+  const module = device.createShaderModule({label:'Shared ribbon lighting',code:source});
+  const pipeline = await device.createComputePipelineAsync({
+    label:'Shared ribbon lighting',layout:'auto',compute:{module,entryPoint:'shade_points',constants},
+  });
+  const result = device.createBuffer({label:'Ribbon lighting',size:count*12,usage:GPUBufferUsage.STORAGE});
+  const ranges = device.createBuffer({label:'Active ribbons',size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const group = (index,buffers)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(index),
+    entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))});
+  const global = group(0,[frame]);
+  // The compute specialization always calculates light, so the read-only
+  // cache binding is unused. It must not alias the write target.
+  const inputs = group(1,[pose,data,dynamics,data,result,ranges]);
+  let rows;
+  return {
+    result,
+    update(solid,fine,wisps,pool) {
+      device.queue.writeBuffer(ranges,0,new Uint32Array([solid,fine,wisps,pool]));
+      rows = Math.ceil(((solid+fine)*constants.SHORT_POINTS+wisps*constants.LONG_POINTS)/65536);
+    },
+    dispatch(encoder) {
+      const pass=encoder.beginComputePass({label:'Shared ribbon lighting'});
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0,global);
+      pass.setBindGroup(1,inputs);
+      pass.dispatchWorkgroups(1024,rows);
+      pass.end();
+    }
+  };
+}
+
+export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile, frame, source, recovering }) {
+  const blob = await decodePacket(packet);
   const [magic, count, wisps, clip] = new Uint32Array(blob, 0, 4);
   const controls = mobile ? compactSamples : fullSamples;
   const [n,m] = controls;
@@ -136,14 +237,30 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   const ribbons = data.getMappedRange();
   sampleGroom(blob, ribbons, controls, samples, hair.slots);
   trimBobTips(ribbons, blob, samples, hair.slots);
+  const solidPool = Math.ceil(count * .62);
+  const options = new URLSearchParams(location.search);
+  const sorted = options.get('order');
+  const sorting = !recovering && (sorted === 'front' || (!mobile && sorted !== 'original'));
+  const culling = !recovering && options.get('crop') !== 'off';
+  const order = sorting || culling ? ribbonIndex(ribbons,hair.slots,clip,count,samples,sorting ? solidPool : 0) : null;
   data.unmap();
+  const orderOffset = hair.values.byteLength + hair.slots.byteLength;
   const dynamics = device.createBuffer({label: 'Hanging bob guides and strand slots',
-    size: hair.values.byteLength + hair.slots.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+    size: orderOffset + (sorting ? 4*solidPool : 0), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
   device.queue.writeBuffer(dynamics,hair.values.byteLength,hair.slots);
-  const layout = ['uniform', 'read-only-storage', 'read-only-storage'].map((type, binding) =>
+  const constants = { SHORT: count, CLIP: clip, SHORT_POINTS: shortPoints, LONG_POINTS: longPoints };
+  let cache;
+  if (!recovering && options.get('lighting') === 'shared') {
+    try {
+      cache = await lightCache(device,source,constants,frame,pose,data,dynamics);
+    } catch (error) {
+      console.warn('Using per-vertex lighting',error);
+    }
+  }
+  const layout = ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage'].map((type, binding) =>
     ({ binding, visibility: GPUShaderStage.VERTEX, buffer: { type } }));
-  const group = bind(layout, { buffer: pose }, { buffer: data }, { buffer: dynamics });
-  const shader = { file: 'groom', constants: { SHORT: count, CLIP: clip, SHORT_POINTS: shortPoints, LONG_POINTS: longPoints } };
+  const group = bind(layout, { buffer: pose }, { buffer: data }, { buffer: dynamics }, { buffer: cache?.result ?? data });
+  const shader = { file: 'groom', constants: { ...constants, REUSE: cache ? 1 : 0 } };
   const full = { ...scene, ...shader, layouts: [...scene.layouts, layout] };
   const strips = { primitive: { topology: 'triangle-strip' } };
   const over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
@@ -219,7 +336,6 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
 
   // The source is spatially shuffled within each class. Draw nested prefixes
   // so switching detail does not move retained strands or reassign guides.
-  const solidPool = Math.ceil(count * .62);
   const {levels} = strandChoice;
   const density = document.createElement('section');
   density.id = 'groom-strands';
@@ -235,6 +351,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     fineCount = total - solidCount - wispCount;
     // Keep fine flyaways thin. At full density every ribbon has its native width.
     widthScale = 1 / Math.sqrt(fraction);
+    cache?.update(solidCount,fineCount,wispCount,solidPool);
     density.querySelector('small').textContent = total.toLocaleString('en-US') + ' strands' +
       (strandChoice.reduced ? ' · Reduced below 15 FPS' : '');
     for (const b of row.children) b.setAttribute('aria-pressed', Number(b.value) === percent);
@@ -307,6 +424,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       lensInputs = {color:resolved,radius,pose};
     } else inputs = bind(pairLayout,resolved,resolved);
   }
+  let lag = 0;
   return {
     pose,
     setScene(w,h,color,depth) {
@@ -315,15 +433,25 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       width = undefined;
     },
     get lensInputs() { return lensInputs; },
-    prepare(w,h,plate,head,forLens = false) {
-      hair.advance(head);
-      device.queue.writeBuffer(dynamics,0,hair.values);
+    prepare(w,h,plate,head,forLens,uniforms,zoom,hold) {
+      if (!hold) {
+        lag = hair.advance(head);
+        device.queue.writeBuffer(dynamics,0,hair.values);
+      }
+      head[17]=0;
+      if (sorting && !plate) {
+        const ids=order(uniforms,head,solidCount);
+        if (ids) device.queue.writeBuffer(dynamics,orderOffset,ids);
+        head[17]=hair.slots.length-1;
+      }
       const factor = plate ? 1 : scale;
       const x = Math.ceil(w*factor), y = Math.ceil(h*factor);
       // Even at native resolution DOF needs the fine strands' opacity.
       const separate = !plate && (forLens || factor < 1 || filter !== 0);
       head[20] = plate ? 0 : strengths[filter];
       head[21] = widthScale;
+      head[18] = 0;
+      if (culling && !plate && zoom>=1.35) cropBounds(uniforms,head,lag,y/h);
       resize(separate ? x : 0, separate ? y : 0, forLens);
       if (!plate) {
         const text = x+' × '+y+' px · '+Math.round(100*scale)+'% render scale';
@@ -336,6 +464,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       if (strandChoice.sample(end, !!budget)) syncStrands();
       if (budget) scale = Math.min(strandChoice.scaleLimit, budget(now,cost));
     },
+    light(encoder) { cache?.dispatch(encoder); },
     shadow(pass) {
       pass.setPipeline(shadow);
       pass.setBindGroup(1, group);
@@ -491,6 +620,7 @@ export function trimBobTips(target, source, samples, slots, splay = true) {
 // Evaluate a uniform cubic B-spline in rest space once when loading. Emit
 // directly into the mapped GPU buffer. Keep the compact file and its guide
 // anchors untouched so the original bob dynamics run without extra work.
+// In this bounded, quantized stream floor(x + .5) also avoids V8 signed-zero handling.
 export function sampleGroom(source, target, controls, samples, slots) {
   const [, count, wisps, clip] = new Uint32Array(source, 0, 4);
   const start = 16 + clip*12;
@@ -553,11 +683,11 @@ export function sampleGroom(source, target, controls, samples, slots) {
         const a=u*u*u/6, d=t*t*t/6, b=u-2*a+d, c=t+a-2*d;
         const j1=j+1, j2=j+2, j3=j+3;
         const p=6*dest;
-        pos[p]   = Math.round(a*X[j]+b*X[j1]+c*X[j2]+d*X[j3]);
-        pos[p+1] = Math.round(a*Y[j]+b*Y[j1]+c*Y[j2]+d*Y[j3]);
-        pos[p+2] = Math.round(a*Z[j]+b*Z[j1]+c*Z[j2]+d*Z[j3]);
-        out[p*2+6] = Math.max(1,Math.round(a*W[j]+b*W[j1]+c*W[j2]+d*W[j3]));
-        const f = Math.round(a*K[j]+b*K[j1]+c*K[j2]+d*K[j3]);
+        pos[p]   = Math.floor(.5+(a*X[j]+b*X[j1]+c*X[j2]+d*X[j3]));
+        pos[p+1] = Math.floor(.5+(a*Y[j]+b*Y[j1]+c*Y[j2]+d*Y[j3]));
+        pos[p+2] = Math.floor(.5+(a*Z[j]+b*Z[j1]+c*Z[j2]+d*Z[j3]));
+        out[p*2+6] = Math.max(1,Math.floor(.5+(a*W[j]+b*W[j1]+c*W[j2]+d*W[j3])));
+        const f = Math.floor(.5+(a*K[j]+b*K[j1]+c*K[j2]+d*K[j3]));
         out[p*2+7] = f & 255;
         out[p*2+11] = f >> 8;
 
@@ -567,9 +697,9 @@ export function sampleGroom(source, target, controls, samples, slots) {
         const dy=da*Y[j]+db*Y[j1]+dc*Y[j2]+dd*Y[j3];
         const dz=da*Z[j]+db*Z[j1]+dc*Z[j2]+dd*Z[j3];
         const q=127/Math.sqrt(Math.max(1e-8, dx*dx+dy*dy+dz*dz));
-        axis[p*2+8]  = Math.round(dx*q);
-        axis[p*2+9]  = Math.round(dy*q);
-        axis[p*2+10] = Math.round(dz*q);
+        axis[p*2+8]  = Math.floor(.5+(dx*q));
+        axis[p*2+9]  = Math.floor(.5+(dy*q));
+        axis[p*2+10] = Math.floor(.5+(dz*q));
       }
     }
   }

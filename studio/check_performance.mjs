@@ -204,6 +204,18 @@ guide.set(still);
 guide[11]=guide[12]=0;
 avatar_update(1/60);
 const skullAtRest = skull.slice(0,16), frontRay = frame[56];
+// Pausing must pin gaze and skin too. An ordinary zero-dt solve follows the lens.
+const frozenFrame = frame.slice(), frozenMesh = mesh.slice(), frozenHair = skull.slice();
+input[2] = .25;
+instance.exports.avatar_reframe();
+assert.notDeepEqual(frame.slice(0,16), frozenFrame.slice(0,16));
+assert.deepEqual(frame.slice(48,64), frozenFrame.slice(48,64));
+assert.equal(frame[35], frozenFrame[35]);
+assert.deepEqual(skull, frozenHair);
+assert.deepEqual(mesh, frozenMesh);
+input[2] = 0;
+instance.exports.avatar_reframe();
+assert.deepEqual(frame, frozenFrame);
 input[2] = .25;
 avatar_update(0);
 assert.ok(frontRay-frame[56]>.22, 'gaze centre follows the orbit on the same frame');

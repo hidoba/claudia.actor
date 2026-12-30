@@ -38,6 +38,16 @@ On iOS, the renderer uses one GPU device and one sample per pixel. Hair starts a
 
 The startup bar counts the WebAssembly module, motion, hair, audio, textures and shaders included in the selected build. `web/publish.sh` records their combined file size in the page so the total appears before the first response arrives. The viewer counts bytes as it reads them, then keeps the completed bar visible during renderer setup. HTTP compression and caching can reduce the network transfer. The counter measures the files the viewer receives after HTTP decompression, excluding the page and its JavaScript.
 
+The build packs the v6 idle keyframes and both sets of hair controls with `studio/pack-runtime.mjs`. The loader uses `DecompressionStream` to unpack the selected files. It restores the cubic coefficients and the original hair controls once at startup. The packer verifies an exact round trip against every source byte. A mismatch fails the build.
+
+## Renderer performance checks
+
+Facial hair follows the deformed skin in a compute pass. The original CPU path remains available during recovery and with `?fibres=cpu`. Desktop draws the opaque bob near to far, retaining the selected strand IDs. Fine strands and shadows keep their original order. Use `?order=original` for comparison or `?order=front` to try sorting on iOS.
+
+At 1.35× zoom and above, the vertex shader can skip work on points outside the view when both adjacent segments are also entirely outside the same clip plane. This includes a margin for guide motion and strand radius. `?crop=off` disables the early exit. The shadow pass always includes offscreen casters.
+
+The optional `?lighting=shared` path shades each ribbon point once and caches the result for both edges. It uses roughly 68 MB of extra GPU memory on desktop and 19 MB on iOS. The extra traffic made it slower in the initial RTX 3090 tests, so it remains experimental.
+
 ## Depth of field
 
 In the studio hair build, **Controls → Depth of field** defaults to **On** at **f/4**. Select **Off** to disable the effect. Moving **Aperture** turns it back on. Open toward f/1.2 for stronger blur or stop down toward f/16 for a deeper range of sharp detail. Exposure stays fixed. Motion blur has its own switch.

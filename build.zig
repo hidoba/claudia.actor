@@ -33,15 +33,20 @@ pub fn build(b: *std.Build) void {
     if (claudia) {
         _ = site.addCopyDirectory(b.path("studio/textures"), "textures", .{ .include_extensions = &.{".avif"} });
         _ = site.addCopyFile(b.path("studio/idle.js"), "idle.js");
-        _ = site.addCopyFile(b.path(if (performance) "studio/expressions.bin" else "studio/idle.bin"), "idle.bin");
+        _ = site.addCopyFile(b.path("studio/packets.js"), "packets.js");
+        if (performance) {
+            _ = site.addCopyFile(packet(b, "expressions.bin"), "idle.bin");
+        } else {
+            _ = site.addCopyFile(b.path("studio/idle.bin"), "idle.bin");
+        }
     }
     if (performance) {
         _ = site.addCopyFile(b.path("studio/performance.wav"), "performance.wav");
         _ = site.addCopyFile(b.path("studio/performance.js"), "performance.js");
     }
     if (hair) {
-        _ = site.addCopyFile(b.path("studio/groom.bin"), "groom.bin");
-        _ = site.addCopyFile(b.path("studio/groom-mobile.bin"), "groom-mobile.bin");
+        _ = site.addCopyFile(packet(b, "groom.bin"), "groom.bin");
+        _ = site.addCopyFile(packet(b, "groom-mobile.bin"), "groom-mobile.bin");
         _ = site.addCopyFile(b.path("studio/motion.js"), "motion.js");
         _ = site.addCopyFile(b.path("studio/lens.js"), "lens.js");
         _ = site.addCopyFile(b.path("studio/shaders/lens.wgsl"), "shaders/lens.wgsl");
@@ -50,6 +55,8 @@ pub fn build(b: *std.Build) void {
         _ = site.addCopyFile(b.path("studio/portrait.js"), "portrait.js");
         _ = site.addCopyFile(b.path("studio/hair-dynamics.js"), "hair-dynamics.js");
         _ = site.addCopyFile(b.path("studio/groom.js"), "groom.js");
+        _ = site.addCopyFile(b.path("studio/shaders/fibres.wgsl"), "shaders/fibres.wgsl");
+        _ = site.addCopyFile(b.path("studio/shaders/groom_light.wgsl"), "shaders/groom_light.wgsl");
         _ = site.addCopyFile(b.path("studio/shaders/groom.wgsl"), "shaders/groom.wgsl");
         _ = site.addCopyFile(b.path("studio/shaders/groom_depth.wgsl"), "shaders/groom_depth.wgsl");
     }
@@ -89,6 +96,14 @@ pub fn build(b: *std.Build) void {
         }) });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }
+}
+
+fn packet(b: *std.Build, name: []const u8) std.Build.LazyPath {
+    const pack = b.addSystemCommand(&.{"node"});
+    pack.addFileArg(b.path("studio/pack-runtime.mjs"));
+    pack.addFileArg(b.path(b.fmt("studio/{s}", .{name})));
+    pack.addFileInput(b.path("studio/packets.js"));
+    return pack.addOutputFileArg(name);
 }
 
 fn core(b: *std.Build, claudia: bool, target: std.Target.Query) *std.Build.Module {

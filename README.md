@@ -10,12 +10,13 @@ This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 46 MB on iPhone and iPad and 51 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 38 MB on iPhone and iPad and 41 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |
 | Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Watch the reflections move across the eyes. |
 | Hold the right mouse button and drag up or down | Move the portrait vertically while keeping the same angle and zoom. |
+| Select **Pause** or **Resume** | Freeze the idle movement, including gaze and hair, and continue from that pose. Orbit, zoom and pan still work while paused. |
 | Select **Play v10** | A ten-second performance plays with synchronized audio. Pause or scrub to inspect a pose from another angle. |
 | Select the return arrow | Claudia blends back into the six-take idle loop. The camera stays where you left it. |
 | Open **Controls** | Set the aperture and strand count, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
@@ -55,7 +56,7 @@ Start with [the renderer architecture](ENGINE.md) or [the studio guide](studio/R
 
 Cloudflare Pages automatically builds the [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) and publishes it to [claudia.actor](https://claudia.actor). A GitHub push webhook calls the Pages deploy hook for that branch. To retry a build without a new commit, run [Deploy Claudia](https://github.com/hidoba/claudia.actor/actions/workflows/pages.yml) on `claudia`.
 
-To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) verifies each device’s download total. Both local and production builds serve one hair file per browser. The desktop file is 16.45 MB and the iOS file is 11.32 MB. Both contain the same strands and motion guides.
+To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) verifies each device’s download total. Both local and production builds serve one hair file per browser. The compressed desktop file is 9.89 MB and the iOS file is 7.45 MB. Both contain the same strands and motion guides.
 
 ## Credits and license
 

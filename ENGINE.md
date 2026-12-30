@@ -59,6 +59,8 @@ the viewer's right, up), [13..14] how far each eye is shut, the one on the viewe
 In the page, write it from a function in `beforeFrame` (web/avatar.js).
 core/mesh.zig (head) and core/clothes.zig build the geometry as a list of `types.Part`. Indices are local to the part; the core offsets them.
 
+In the Claudia build, kind 8 holds the groom transform and kind 9 holds the read-only facial hair anchors (144 bytes each). After setting up the WebGPU compute pass, call `avatar_gpu_fibres(1)` to skip CPU updates of kind 5. Calling `avatar_gpu_fibres(0)` repopulates it for the current pose and restores CPU updates. In the performance build, use `avatar_reframe()` while paused to update the camera and depth bounds without changing the pose or advancing the clocks.
+
 ## Rendering
 Vertex slot 0: types.Vertex (location 0 pos, 1 normal). Slot 1: types.Static (location 2 uv, 3 = (ao, aux)). aux on skin = thickness in mm.
 Vertices arrive already deformed in world space. Shaders are `common.wgsl` + one file. Entry points are `vs` and `fs` unless noted.

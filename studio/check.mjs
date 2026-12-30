@@ -166,10 +166,30 @@ step();
 assert.deepEqual(vertices, rest);
 assert.deepEqual(strands, restHairs);
 assert.deepEqual(pose, fixed);
+// CPU and GPU fibre paths must share all skin anchors and the same pose.
+const rootWords = buffer(9,Uint32Array);
+assert.equal(rootWords.length,36*(strands.length/32));
+for (let i=0;i<rootWords.length;i+=36) {
+  for (const k of [32,33,34]) assert.ok(rootWords[i+k]<count);
+  assert.equal(rootWords[i+35],0);
+}
+instance.exports.avatar_gpu_fibres(1);
+input[9]=3;
+guide[0]=1;
+guide[2]=.25;
+avatar_update(1/60);
+assert.ok(vertices.some((x,i)=>x!==rest[i]),'the head moved');
+assert.deepEqual(strands,restHairs,'skip CPU fibre deformation');
+instance.exports.avatar_gpu_fibres(0);
+assert.ok(strands.some((x,i)=>x!==restHairs[i]),'CPU recovery restores fibres even while paused');
+guide.fill(0);
+input[9]=1;
+avatar_update(1/60);
+assert.deepEqual(strands,restHairs);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
 
 if (process.argv[3]) {
-  const { hairBudget, startupDensity, sampleGroom, trimBobTips } = await import('./groom.js');
+  const { hairBudget, startupDensity, sampleGroom, trimBobTips, ribbonIndex, cropBounds } = await import('./groom.js');
   const strands = startupDensity();
   assert.equal(strands.percent, 100);
   assert.equal(startupDensity(25).percent, 100);
@@ -301,6 +321,25 @@ if (process.argv[3]) {
     }
     assert.equal(at, out.byteLength);
     assert.deepEqual(kinds, new Set([0,1,2,3]), 'black hair, copper, star and pin');
+    const pool=Math.ceil(n*.62);
+    const slots=hair.slots.slice(), order=ribbonIndex(out,slots,clip,n,points,pool);
+    for(let i=1;i<slots.length;i++){
+      assert.equal(slots[i]&65535,hair.slots[i]);
+      assert.ok(slots[i]>>>16,'every curve has a culling bound');
+    }
+    const frame=buffer(0).slice(), head=pose.slice();
+    cropBounds(frame,head,.031,.3);
+    assert.ok(head[18]>=62 && head[22]>0 && head[23]>0);
+    for (const fraction of [1,.75,.5,.3,1]) {
+      const active=Math.round(pool*fraction);
+      const ids=order(frame,head,active);
+      assert.equal(ids.length,active);
+      assert.equal(new Set(ids).size,active);
+      assert.ok(ids.every(id=>id>0 && id<=active),'sort stays inside the selected prefix');
+      assert.equal(order(frame,head,active),null,'no repeated order upload');
+    }
+    frame[11]*=-1;
+    assert.ok(order(frame,head,pool),'orbit updates the order');
     console.log('Studio cut passed with', n+wisps, 'curves and', out.byteLength, 'ribbon bytes');
   }
   checkCut(full, 0x36424f42, [19,41], [55,81], dynamics);

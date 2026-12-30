@@ -2,8 +2,8 @@
 // Instance zero draws the clip and backing. Later instances are hair strips.
 struct GroomPose {
   head: mat4x4f,
-  params: vec4f,
-  filterParams: vec4f, // x = anti-flicker strength, y = density compensation
+  params: vec4f, // dt, opaque order offset, crop padding in mm, render scale
+  filterParams: vec4f, // x = anti-flicker strength, y = density compensation, zw = clip plane scales
 }
 struct Point {
   xy: u32,
@@ -29,14 +29,35 @@ struct StrandOut {
   @location(2) edge: vec2f,
 }
 
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StrandOut {
+override REUSE: bool = false;
+struct LightSample { r: f32, g: f32, b: f32 }
+@group(1) @binding(3) var<storage, read> lighting: array<LightSample>;
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) instance: u32) -> StrandOut {
+  var i = instance;
+  if (!SHADOW && !FINE && i != 0u && pose.params.y > 0.) {
+    i = motion.slot[u32(pose.params.y)+instance];
+  }
+  return ribbon(v,i);
+}
+
+fn ribbon(v:u32, i:u32) -> StrandOut {
   let start = select((i - 1u) * SHORT_POINTS, SHORT * SHORT_POINTS + (i - 1u - SHORT) * LONG_POINTS, i > SHORT);
   let index = select(CLIP + start + v / 2u, v, i == 0u);
   let p = points[index];
   let rest = vec3f(vec3i(vec3u(p.xy << 16u, p.xy, p.z_width_material << 16u)) >> vec3u(16)) / 128.;
   // The accessory still stores its material in the vertex.
   let strandBinding = motion.slot[i];
-  let material = select(strandBinding >> 8u, p.z_width_material >> 24u, i == 0u);
+  if (!SHADOW && i != 0u && pose.params.z > 0.) {
+    let center = frame.view_proj * (pose.head * vec4f(rest,1.));
+    let padding = (f32(strandBinding >> 16u)+pose.params.z)*pose.filterParams.zw;
+    if (any(abs(center.xy) > vec2f(center.w)+padding)) {
+      // Both adjacent segments are wholly beyond the same clip plane.
+      // Keep that plane exclusion even if only one endpoint exits early.
+      return StrandOut(center,vec3f(0.),vec3f(0.),vec2f(0.));
+    }
+  }
+  let material = select((strandBinding >> 8u) & 255u, p.z_width_material >> 24u, i == 0u);
   let kind = material & 3u;
   let seed = f32(material >> 2u) / 63.;
   let axis = unpack4x8snorm(p.tangent_bend);
@@ -82,6 +103,15 @@ struct StrandOut {
   if (SHADOW) {
     return StrandOut(frame.sun_view_proj * vec4f(pos + radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec2f(0.));
   }
+  let pixels = frame.params.y * pose.params.w;
+  let r = radius * pixels;
+  let offset = select(radius, (r + .5) / pixels, FINE) * acrossUnit;
+  let vertex = frame.view_proj * vec4f(pos + offset,1.);
+  let edge = vec2f(side * (r + .5),r);
+  if (REUSE) {
+    let c = lighting[index-CLIP];
+    return StrandOut(vertex,vec3f(c.r,c.g,c.b),uvz,edge);
+  }
   // Two lobes travelling along the tangent, a pale surface reflection
   // and a wider one tinted by pigment. Variation follows the entire strand.
   let copper = kind == 1u;
@@ -105,8 +135,6 @@ struct StrandOut {
   let absorption = select(.017, .35 + .70*seed, copper);
   let grain = fract(52.982 * fract(dot(rest,vec3f(.0671,.00584,.0231)) + seed));
   let strand = select(1.,.51,i > SHORT);
-  let pixels = frame.params.y * pose.params.w;
-  let r = radius * pixels;
   // A sample of grain^4 can change the brightness of a subpixel hair by
   // an order of magnitude. Fade towards its mean (1/5) before rasterizing,
   // keeping strand-to-strand variation and both moving specular lobes.
@@ -120,8 +148,7 @@ struct StrandOut {
   let toe = select(vec3f(.012,.015,.010),vec3f(0.),copper || frame.sh[7].w > .5);
   let col = toe + dye * absorption * (.75 + seed * .51 + tint * .6 * key.gain)
           + sheen * (gloss * glint * highlight * key.gain + select(fill * .016, 0., copper));
-  let offset = select(radius, (r + .5) / pixels, FINE) * acrossUnit;
-  return StrandOut(frame.view_proj * vec4f(pos + offset, 1.), col, uvz, vec2f(side * (r + .5), r));
+  return StrandOut(vertex,col,uvz,edge);
 }
 
 fn shade_strand(in: StrandOut) -> vec4f {
