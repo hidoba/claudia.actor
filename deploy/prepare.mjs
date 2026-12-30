@@ -51,16 +51,32 @@ for (let i=0; i<count; i++) {
   assert((await readFile(path)).equals(data), 'Corrupt groom part');
 }
 
-const meta = `<title>Claudia · Interactive WebGPU portrait</title>
-<meta name="description" content="Orbit a real-time 3D portrait of Claudia, watch her expressions and play a recorded performance in your browser.">
-<meta property="og:title" content="Claudia · Interactive WebGPU portrait">
-<meta property="og:description" content="A real-time 3D character with tracked expressions, strand hair and studio lighting.">
-<meta property="og:image" content="https://claudia.actor/claudia.jpg">
-<meta property="og:image:alt" content="Claudia in a studio portrait rendered with WebGPU">
-<meta property="og:image:width" content="1152">
-<meta property="og:image:height" content="796">
+const title = 'Claudia · Interactive WebGPU portrait';
+const description = 'Orbit Claudia in 3D, explore her expressions and play a recorded performance. Rendered live in your browser.';
+const image = 'https://claudia.actor/claudia-social.jpg';
+const alt = 'Claudia tilts her head toward the camera. An orange star holds back her short black hair.';
+const meta = `<title>${title}</title>
+<link rel="canonical" href="https://claudia.actor/">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<meta name="description" content="${description}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Claudia">
 <meta property="og:url" content="https://claudia.actor/">
-<meta name="twitter:card" content="summary_large_image">`;
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
+<meta property="og:image" content="${image}">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${alt}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:creator" content="@grankovsky">
+<meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">
+<meta name="twitter:image" content="${image}">
+<meta name="twitter:image:alt" content="${alt}">`;
 // Visitors should be able to open the exact source behind a given deployment,
 // including while the next commit is still being built.
 const repo = 'https://github.com/hidoba/claudia.actor';
@@ -72,7 +88,11 @@ const html = page
   .replace(repo, commit ? `${repo}/tree/${commit}` : repo);
 if (commit) assert(html.includes(`${repo}/tree/${commit}`));
 await writeFile(join(out, 'index.html'), html);
-await copyFile('docs/claudia.jpg', join(out, 'claudia.jpg'));
+// Preserve the old preview URL for sites that still have its metadata cached.
+for (const name of ['claudia.jpg', 'claudia-social.jpg']) await copyFile(join('docs', name), join(out, name));
+for (const name of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
+  await copyFile(join('deploy/icons', name), join(out, name));
+}
 for (const name of ['NOTICE', 'LICENSE', 'core/gnm.bin.license', 'core/voice.bin.license']) {
   await copyFile(name, join(out, name.split('/').at(-1)));
 }

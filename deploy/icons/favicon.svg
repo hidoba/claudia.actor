@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Claudia’s star clip</title>
+  <defs>
+    <linearGradient id="hair" x2="0.35" y2="1">
+      <stop stop-color="#343337"/>
+      <stop offset="1" stop-color="#0e1012"/>
+    </linearGradient>
+    <linearGradient id="clip" x2="0.2" y2="1">
+      <stop stop-color="#ffd48b"/>
+      <stop offset=".44" stop-color="#ffa645"/>
+      <stop offset="1" stop-color="#fb7926"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#hair)"/>
+  <path d="M2 25Q6 48 32 64H22Q2 49 2 25" fill="#d25529"/>
+  <path d="M33 8Q34 5 36 8L42 21L56 23Q60 24 57 27L47 37L49 51Q50 55 46 53L34 46L21 53Q17 55 18 51L20 37L10 27Q7 24 11 23L26 21Z"
+        transform="rotate(-14 34 32)" fill="url(#clip)"/>
+</svg>
