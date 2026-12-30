@@ -40,7 +40,7 @@ Open **[localhost:8000](http://localhost:8000/)**. WebGPU needs a secure context
 | `zig build -Dclaudia` | `zig-out/claudia` | Lightweight portrait without scalp hair |
 | `zig build` | `zig-out/web` | The original super-real demo |
 
-**Hair strands** defaults to **100%** on every device. All 99,186 curves stay active until you select 75%, 50% or 30%. You can also [start at 75%](https://claudia.actor/?strands=75). **Hair resolution** controls the hair layer separately. **Auto** can lower its resolution while keeping the face at display resolution.
+**Hair strands** defaults to **100%** on every device. The portrait starts with all 99,186 strands. If performance stays below 15 FPS, it steps down to 75%, 50% and finally 30%, stopping when the frame rate recovers. Choose a percentage or [start at 75%](https://claudia.actor/?strands=75) to lock the strand count. **Hair resolution** controls the hair layer separately. At 30% strands, **Auto** can lower that layer to 40% and then 30% resolution if performance still falls below 15 FPS. The face stays at display resolution.
 
 ## How the portrait moves
 

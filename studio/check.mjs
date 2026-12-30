@@ -180,6 +180,30 @@ if (process.argv[3]) {
     strands.select(45);
     assert.equal(strands.percent, n);
   }
+  // Match the FPS counter's completed frames, independent of GPU latency.
+  const automatic = startupDensity();
+  let end = 0;
+  function runFrames(choice, count, fps, autoScale = true) {
+    for (let i=0; i<count; i++) choice.sample(end += 1000/fps,autoScale);
+    return [choice.percent, choice.scaleLimit];
+  }
+  assert.deepEqual(runFrames(automatic,180,15), [100,1], '15 FPS keeps every strand');
+  end += 600;
+  assert.deepEqual(runFrames(automatic,180,60), [100,1], 'one slow frame cannot lower density');
+  automatic.reset();
+  end += 30000;
+  assert.deepEqual(runFrames(automatic,40,10), [100,1], 'warm up after a hidden tab');
+  assert.deepEqual(runFrames(automatic,1,10), [75,1]);
+  assert.deepEqual(runFrames(automatic,24,10), [50,1]);
+  assert.deepEqual(runFrames(automatic,60,25), [50,1], 'stop reducing after recovery');
+  assert.deepEqual(runFrames(automatic,24,10), [30,1]);
+  assert.deepEqual(runFrames(automatic,60,10,false), [30,1], 'Native stays native');
+  assert.deepEqual(runFrames(automatic,24,10), [30,.4]);
+  assert.deepEqual(runFrames(automatic,72,10), [30,.3], 'Auto bottoms out at 30%');
+  automatic.select(100);
+  assert.deepEqual(runFrames(automatic,120,10), [100,1], 'respect a manual choice');
+  assert.deepEqual(runFrames(startupDensity(75),120,10), [75,1], 'respect a URL choice');
+  assert.deepEqual(runFrames(startupDensity(30),120,10), [30,.3], '30% still allows Auto scaling');
   assert.equal(hairBudget(.5)(0,0), .5, 'phone starts at half resolution before timing data arrives');
   const budget = hairBudget();
   let time = 0, resolution;

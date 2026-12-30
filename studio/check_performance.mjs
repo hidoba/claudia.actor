@@ -149,9 +149,9 @@ assert.deepEqual(stage(), initial);
 const skull = buffer(8);
 // Track the same point on each cheek in skull space, even through the lean.
 const cheekVertices = [11414, 16404];
-const cheekPosition = (v, axis) => [0,1,2].reduce((sum,j) =>
+const headLocal = (v, axis) => [0,1,2].reduce((sum,j) =>
   sum + skull[axis+j]*(mesh[6*v+j]-skull[12+j]),0);
-const restCheeks = cheekVertices.map(v => [cheekPosition(v,0),cheekPosition(v,4),cheekPosition(v,8)]);
+const restCheeks = cheekVertices.map(v => [headLocal(v,0),headLocal(v,4),headLocal(v,8)]);
 const pivot = [0,1,2].map(i => skull[12+i] - 30*skull[4+i] - 75*skull[8+i]);
 function project() {
   const clip = i => pivot.reduce((s,x,j) => s + x*frame[4*j+i], frame[12+i]);
@@ -297,6 +297,7 @@ function at(take,frame) {
 const contactFrames=new Set([60,144,192,288,at(2,172),at(2,244),at(3,32),at(3,183),at(3,200),
   at(5,260),at(6,120),at(6,144),at(6,318)]);
 const compression=at(3,42), heldSmile=at(3,344);
+const kiss=at(2,122), kissRelease=at(2,138);
 const lipChecks=new Set([151,154,at(2,59),at(2,65),compression,at(4,225)]);
 const wideSmiles=new Set([at(2,157),at(2,162),at(3,294),at(3,301),at(3,307)]);
 const releaseStart=at(3,319), releaseEnd=at(4,24);
@@ -329,12 +330,19 @@ for(let i=0;i<count;i++){
   const cornerWidth = Math.abs([0,1,2].reduce((sum,j) =>
     sum + skull[j]*(mesh[9271*6+j]-mesh[8029*6+j]),0));
   assert.ok(cornerWidth < 70.1, 'bounded smile at '+i);
+  if (i===kiss) {
+    assert.ok(cornerWidth > 28 && cornerWidth < 33, 'corners gather into a kiss');
+    assert.ok(headLocal(12268,8)>21 && headLocal(8891,8)>19, 'both lips project forward');
+    const seamGap = headLocal(18638,4)-headLocal(8442,4);
+    assert.ok(seamGap > -.9 && seamGap < 0, 'lip contact without crushing the lower lip');
+  }
+  if (i===kissRelease) assert.ok(cornerWidth>41 && cornerWidth<47, 'gradual release into smile');
   for (const [k,v] of cheekVertices.entries()) {
     const [x,y,z] = restCheeks[k];
-    const rise = cheekPosition(v,4)-y, advance = cheekPosition(v,8)-z;
+    const rise = headLocal(v,4)-y, advance = headLocal(v,8)-z;
     assert.ok(advance < 4.2 && rise < 8, 'excessive cheek movement on side '+k+' at '+i);
     if (i===245) {
-      assert.ok(Math.abs(cheekPosition(v,0)-x) < 4.3, 'wide smile keeps the side profile');
+      assert.ok(Math.abs(headLocal(v,0)-x) < 4.3, 'wide smile keeps the side profile');
       assert.ok(advance < 1.8, 'smile shapes do not double the forward motion');
     }
     if (i===compression) {

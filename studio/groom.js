@@ -64,20 +64,60 @@ import { bobDynamics } from './hair-dynamics.js';
 const fullSamples = [19, 41], compactSamples = [13, 29];
 const BOB6 = 0x36424f42, BOB7 = 0x37424f42;
 
-// Retain the manual selection across WebGPU device recovery.
+// Count completed frames like the FPS display. Two slow windows prevent a
+// single long frame from costing a whole level of detail. Never bounce back
+// and forth, and keep an explicit selection across WebGPU device recovery.
 export function startupDensity(requested) {
   const levels = [30, 50, 75, 100];
-  let percent = levels.includes(requested) ? requested : 100;
+  let manual = levels.includes(requested);
+  let percent = manual ? requested : 100;
+  let scaleLimit = 1;
+  let ready, start, frames, slow;
+  function reset() {
+    ready = start = undefined;
+    frames = slow = 0;
+  }
+  reset();
   return {
-    levels,
+    levels, reset,
     get percent() { return percent },
+    get scaleLimit() { return scaleLimit },
+    get reduced() { return !manual && percent < 100 },
     select(value) {
-      if (levels.includes(value)) percent = value;
+      if (!levels.includes(value)) return;
+      manual = true;
+      percent = value;
+      scaleLimit = 1;
+      reset();
+    },
+    sample(end, autoScale) {
+      const minimum = percent === levels[0];
+      if (minimum ? !autoScale || scaleLimit === .3 : manual) return false;
+      // Let the opening lights and the first resolution adjustments settle.
+      ready ??= end + 1600;
+      if (end < ready) return false;
+      if (start === undefined) { start = end; return false; }
+      frames++;
+      const elapsed = end - start;
+      if (elapsed < 1200) return false;
+      slow = frames * 1000 < 15 * Math.floor(elapsed) ? slow + 1 : 0;
+      start = end;
+      frames = 0;
+      if (slow < 2) return false;
+      slow = 0;
+      // Only after reaching minimum density may Auto go below half size.
+      if (minimum) {
+        scaleLimit = scaleLimit === 1 ? .4 : .3;
+        return false;
+      }
+      percent = levels[levels.indexOf(percent)-1];
+      return true;
     },
   };
 }
 
 const strandChoice = startupDensity(Number(new URLSearchParams(globalThis.location?.search).get('strands')));
+globalThis.document?.addEventListener('visibilitychange', strandChoice.reset);
 
 export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile }) {
   const blob = await packet.arrayBuffer();
@@ -143,14 +183,15 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   section.innerHTML = '<h2>Hair resolution</h2><div class="line"></div><small></small>';
   const buttons = section.querySelector('div'), info = section.querySelector('small');
   const initial = mobile ? .5 : 1;
-  let budget = hairBudget(initial), scale = initial;
+  let budget = hairBudget(initial), scale = Math.min(initial, strandChoice.scaleLimit);
   for (const label of ['Auto','Native']) {
     const button = document.createElement('button');
     button.textContent = label;
     button.setAttribute('aria-pressed', label === 'Auto');
     button.onclick = () => {
       budget = label === 'Auto' ? hairBudget(initial) : null;
-      scale = budget ? initial : 1;
+      strandChoice.reset();
+      scale = budget ? Math.min(initial, strandChoice.scaleLimit) : 1;
       for (const b of buttons.children) b.setAttribute('aria-pressed', b === button);
     };
     buttons.append(button);
@@ -194,7 +235,8 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     fineCount = total - solidCount - wispCount;
     // Keep fine flyaways thin. At full density every ribbon has its native width.
     widthScale = 1 / Math.sqrt(fraction);
-    density.querySelector('small').textContent = total.toLocaleString('en-US') + ' strands';
+    density.querySelector('small').textContent = total.toLocaleString('en-US') + ' strands' +
+      (strandChoice.reduced ? ' · Reduced below 15 FPS' : '');
     for (const b of row.children) b.setAttribute('aria-pressed', Number(b.value) === percent);
   }
   for (const percent of levels) {
@@ -205,6 +247,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     b.onclick = () => { strandChoice.select(percent); syncStrands() };
     row.append(b);
   }
+  strandChoice.reset();
   syncStrands();
   document.querySelector('#groom-strands')?.remove();
   section.after(density);
@@ -288,8 +331,10 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       }
       return y/h;
     },
-    timing(now, cost) {
-      if (budget && !document.hidden) scale = budget(now,cost);
+    timing(now, cost, end) {
+      if (document.hidden) return;
+      if (strandChoice.sample(end, !!budget)) syncStrands();
+      if (budget) scale = Math.min(strandChoice.scaleLimit, budget(now,cost));
     },
     shadow(pass) {
       pass.setPipeline(shadow);

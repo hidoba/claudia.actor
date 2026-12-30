@@ -592,7 +592,7 @@ function loop(now) {
     const end = performance.now();
     const cost = end - started.shift();
     drawing += (cost - drawing) * 0.1;
-    current.hairTiming?.(now, cost);
+    current.hairTiming?.(now, cost, end);
     for (const notify of afterFrame) notify(end);
   }, () => {
     // The device loss handler owns recovery. Never change a replacement queue.

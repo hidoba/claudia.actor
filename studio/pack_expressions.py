@@ -479,7 +479,22 @@ def solve(folder,tag):
         g[:,57]+=.31*window(86,110)
         g[:,47]+=.16*window(87,110)
         g[:,68]+=.072*window(87,110)
-        target([23,55,56,63,64,57,58],[.28,.88,.88,.56,.56,-.30,-.30],window(110,140))
+        # The kiss gathers quickly, then the corners drift apart while the
+        # lips are still touching. Fit the span and vertical fullness separately.
+        kiss=window(108,143,3)
+        gather=sat((50-wide)/17)
+        # The corners start smiling before the centre has relaxed.
+        gather=np.maximum(gather,.38*window(130,143,4))
+        peak=sat((smooth(measure(17,0,vertical))-20)/3.5)
+        # Two closed poses on Claudia's rig. Roll the upper lip out and
+        # advance the lower lip with the jaw instead of pressing them flat.
+        for channels,hold,attack in (
+            ([21,22],.90,.95), ([23],.20,.31), ([42],.18,.13),
+            ([49,51],.10,.165), ([50,52],-.30,-.235),
+            ([53,54],-.21,-.29), ([55,56],1.,1.), ([57,58],-.62,-.67),
+            ([60,62],-.35,-.36), ([63,64],.65,.51)):
+            curve=gather*(hold+(attack-hold)*peak)
+            target(channels,curve[:,None],kiss)
         look(-.44,-.15,window(201,209,2))
         pose({59:.74,60:.63,61:.74,62:.63,23:.22},window(206,221))
         look(-.1,-.28,window(263,287))
