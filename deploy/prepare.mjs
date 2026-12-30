@@ -61,9 +61,17 @@ const meta = `<title>Claudia · Interactive WebGPU portrait</title>
 <meta property="og:image:height" content="796">
 <meta property="og:url" content="https://claudia.actor/">
 <meta name="twitter:card" content="summary_large_image">`;
-await writeFile(join(out, 'index.html'), page
+// Visitors should be able to open the exact source behind a given deployment,
+// including while the next commit is still being built.
+const repo = 'https://github.com/hidoba/claudia.actor';
+const commit = process.env.CF_PAGES_COMMIT_SHA;
+if (commit) assert.match(commit, /^[a-f0-9]{40}$/);
+const html = page
   .replace('data-groom data-performance', `data-groom data-performance data-groom-parts="${count}"`)
-  .replace('<title>super-real</title>', meta));
+  .replace('<title>super-real</title>', meta)
+  .replace(repo, commit ? `${repo}/tree/${commit}` : repo);
+if (commit) assert(html.includes(`${repo}/tree/${commit}`));
+await writeFile(join(out, 'index.html'), html);
 await copyFile('docs/claudia.jpg', join(out, 'claudia.jpg'));
 for (const name of ['NOTICE', 'LICENSE', 'core/gnm.bin.license', 'core/voice.bin.license']) {
   await copyFile(name, join(out, name.split('/').at(-1)));
