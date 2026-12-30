@@ -4,13 +4,13 @@
 
 Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Play the recorded take, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
 
-This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David Dalcu](https://x.com/ddalcu)**. The `claudia` branch adds a new character, tracked face and upper-body motion, strand hair, and a studio camera to David’s Zig, WebAssembly, and WebGPU renderer.
+This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David Dalcu](https://x.com/ddalcu)**. The [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) adds a new character, tracked face and upper-body motion, strand hair, and a studio camera to David’s Zig, WebAssembly, and WebGPU renderer. It’s the default branch and runs the live site. The [`main` branch](https://github.com/hidoba/claudia.actor/tree/main) retains the original renderer and its [demo instructions](SUPER-REAL.md).
 
 [![Claudia in the WebGPU studio, with a black bob, copper fringe and orange star clip](docs/claudia.jpg)](https://claudia.actor)
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The first visit downloads about 90 MB of geometry, textures, hair, motion, and audio. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 91 MB. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |
@@ -21,7 +21,7 @@ Use a WebGPU browser with hardware acceleration enabled. The first visit downloa
 
 ## Run it locally
 
-Use [Zig 0.17.1](https://ziglang.org/download/), [Node.js 24](https://nodejs.org/), Python 3 for the local server, and a POSIX shell. The packed character and performances are in Git. A regular clone includes everything required to run the portrait.
+Build from `claudia` with [Zig 0.17.1](https://ziglang.org/download/), [Node.js 24](https://nodejs.org/), Python 3 for the local server, and a POSIX shell. The packed character and performances are in Git. A regular clone includes everything required to run the portrait.
 
 ```sh
 git clone --branch claudia https://github.com/hidoba/claudia.actor.git
@@ -52,7 +52,9 @@ Start with [the renderer architecture](ENGINE.md) or [the studio guide](studio/R
 
 ## Deployment
 
-Each push to `claudia` runs [a GitHub Actions workflow](.github/workflows/pages.yml) that calls a Cloudflare Pages deploy hook for that branch. Pages runs [the build and tests](deploy/pages.sh), then publishes `zig-out/pages` to [claudia.actor](https://claudia.actor). The [packaging step](deploy/prepare.mjs) splits the hair buffer into three files to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size). The browser reassembles them in order. The local Zig build uses a single buffer. The **Source** link in the live portrait points to the exact commit used for that deployment.
+Cloudflare Pages automatically builds the [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) and publishes it to [claudia.actor](https://claudia.actor). A GitHub push webhook calls the Pages deploy hook for that branch. To retry a build without a new commit, run [Deploy Claudia](https://github.com/hidoba/claudia.actor/actions/workflows/pages.yml) on `claudia`.
+
+To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) splits the hair buffer into three parts to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size) and checks the download total against the published assets. The browser reassembles the parts in order. A regular local Zig build uses a single buffer.
 
 ## Credits and license
 

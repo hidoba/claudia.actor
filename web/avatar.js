@@ -63,29 +63,24 @@ function openingLights(out, frame, t) {
 }
 
 const loading = studio ? document.querySelector('#loading') : null;
-// Report bytes for the large binary files. Textures decode in parallel
-// in workers, and GPU setup has no measurable percentage.
 // Pages splits the groom at deploy time. Local builds use one file.
 // Promise.all keeps the original byte order even if parts arrive out of order.
 const partCount = Number(document.documentElement.dataset.groomParts || 0);
 const groomFiles = partCount ? Array.from({length:partCount}, (_,i) => `groom-${i}.bin`) : ['groom.bin'];
-const files = new Set(['avatar.wasm', 'idle.bin', ...(withGroom ? groomFiles : [])]);
 async function loadGroom() {
   const parts = await Promise.all(groomFiles.map(load));
   return parts.length === 1 ? parts[0] : new Blob(parts);
 }
-let received = 0, expected = 0, headers = 0, completed = 0, lastProgress = -Infinity;
-const mb = n => (n / 1e6).toFixed(1);
+// Count the same asset bytes as publish.sh, independent of HTTP headers and cache hits.
+const total = Number(document.documentElement.dataset.downloadBytes);
+let bytes = 0, lastProgress = -Infinity;
 function downloaded(count) {
-  received += count;
+  bytes += count;
+  if (!loading || loading.hidden || bytes > total) return;
   const now = performance.now();
-  if (now - lastProgress < 50 && received !== expected) return;
+  if (now - lastProgress < 50 && bytes !== total) return;
   lastProgress = now;
-  if (headers === files.size && expected >= received) {
-    loading.update(`Model and motion · ${mb(received)} of ${mb(expected)} MB`, received / expected);
-  } else {
-    loading.update(`Downloading · ${mb(received)} MB`);
-  }
+  loading.download(bytes);
 }
 // Start the guide, curves and soundtrack together. The complete performance
 // is embedded in avatar.wasm and the first frame waits for the idle curves.
@@ -120,32 +115,20 @@ const FILL_SHADER = `
   return vec4f(textureLoad(a, at, 0).r, textureLoad(b, at, 0).r, textureLoad(c, at, 0).r, textureLoad(d, at, 0).r);
 }`;
 
-let bytes = 0;
 async function load(name) {
   const response = await fetch(name);
   if (!response.ok) throw Error(`${name}: HTTP ${response.status}`);
-  let blob;
-  if (loading && files.has(name) && completed < files.size) {
-    const size = Number(response.headers.get('Content-Length'));
-    if (size > 0 && !response.headers.get('Content-Encoding')) {
-      expected += size;
-      headers++;
-    }
-    if (response.body && typeof TransformStream !== 'undefined') {
-      const progress = new TransformStream({
-        transform(chunk, controller) {
-          downloaded(chunk.byteLength);
-          controller.enqueue(chunk);
-        },
-      });
-      blob = await new Response(response.body.pipeThrough(progress)).blob();
-    } else {
-      blob = await response.blob();
-      downloaded(blob.size);
-    }
-    if (++completed === files.size) loading.update('Preparing textures and lighting…');
-  } else blob = await response.blob();
-  bytes += blob.size;
+  if (loading && bytes < total && response.body && typeof TransformStream !== 'undefined') {
+    const progress = new TransformStream({
+      transform(chunk, controller) {
+        downloaded(chunk.byteLength);
+        controller.enqueue(chunk);
+      },
+    });
+    return new Response(response.body.pipeThrough(progress), { headers: response.headers }).blob();
+  }
+  const blob = await response.blob();
+  downloaded(blob.size);
   return blob;
 }
 const workers = [];
@@ -157,10 +140,8 @@ const inWorker = (job, input) => new Promise((resolve, reject) => {
   worker.postMessage({ job, input });
 });
 async function decode(name) {
-  const { bitmap, size } = await inWorker('image', new URL(name, import.meta.url).href)
+  return inWorker('image', await load(name))
     .catch(error => { throw Error(`${name} · ${error.message}`); });
-  bytes += size;
-  return bitmap;
 }
 
 // Creates everything that lives on the GPU. Returns draw(), which renders one frame at the canvas size.

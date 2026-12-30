@@ -94,9 +94,9 @@
 </script>
 <canvas aria-label="Animated 3D portrait. Drag to look around, scroll or pinch to zoom."></canvas>
 <section id="loading" hidden>
-  <header><span role="status">Loading Claudia</span><output aria-live="off"></output></header>
-  <progress aria-label="Portrait download"></progress>
-  <small>Starting the viewer…</small>
+  <header><span role="status">Loading Claudia</span><output aria-live="off">0%</output></header>
+  <progress aria-label="Portrait download" value="0"></progress>
+  <small></small>
   <button type="button" hidden>Retry</button>
 </section>
 <noscript>Enable JavaScript to view this portrait.</noscript>
@@ -134,21 +134,28 @@
     const box = document.querySelector('#loading');
     const bar = box.querySelector('progress'), label = box.querySelector('small');
     const retry = box.querySelector('button'), percent = box.querySelector('output');
+    const status = box.querySelector('[role=status]');
+    const mb = bytes => (bytes / 1e6).toFixed(1) + ' MB';
+    bar.max = Number(document.documentElement.dataset.downloadBytes);
     let timer;
     retry.onclick = () => location.reload();
-    box.update = (message, fraction) => {
+    box.update = message => {
       clearTimeout(timer);
       box.hidden = !message;
       if (!message) return;
-      label.textContent = message;
+      if (status.textContent !== message) status.textContent = message;
       retry.hidden = true;
-      if (fraction == null) bar.removeAttribute('value');
-      else bar.value = fraction;
-      percent.textContent = fraction == null ? '' : Math.floor(100 * fraction) + '%';
       timer = setTimeout(() => {
-        label.textContent = message + ' · Taking longer than usual';
+        status.textContent = 'Taking longer than usual';
         retry.hidden = false;
       }, 12000);
+    };
+    box.download = bytes => {
+      bar.value = bytes;
+      percent.textContent = Math.floor(100 * bar.position) + '%';
+      label.textContent = mb(bar.value) + ' of ' + mb(bar.max);
+      bar.setAttribute('aria-valuetext', label.textContent);
+      box.update(bytes === bar.max ? 'Preparing the portrait…' : 'Loading Claudia');
     };
     box.fail = error => {
       clearTimeout(timer);
@@ -156,11 +163,11 @@
       bar.hidden = true;
       label.style.marginTop = '8px';
       percent.textContent = '';
-      box.querySelector('[role=status]').textContent = 'Claudia couldn’t load';
+      status.textContent = 'Claudia couldn’t load';
       label.textContent = error.message || String(error);
-      box.update = () => {}; // Ignore outstanding downloads after a failure.
+      box.update = box.download = () => {}; // Ignore outstanding downloads after a failure.
     };
-    box.update(label.textContent);
+    box.download(0);
   } else extras.replaceWith(extras.content);
 </script>
 <script type="module">

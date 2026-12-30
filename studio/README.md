@@ -4,7 +4,9 @@ This fork adds the [Claudia portrait](https://claudia.actor) to [super-real by D
 
 ## Build and view
 
-For the public site build, start with the [v10 performance](#studio-v10-performance). The commands below build the listening idle with the bob and star clip. Use Zig 0.17.1, Node.js 24, Python 3 and a WebGPU browser. Run from the repository root.
+Run these commands from the root of the [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia). The [local setup guide](../README.md#run-it-locally) shows how to clone it.
+
+For the public site build, start with the [v10 performance](#studio-v10-performance). The commands below build the listening idle with the bob and star clip. Use Zig 0.17.1, Node.js 24, Python 3 and a WebGPU browser.
 
 ```sh
 zig build -Dhair install test
@@ -25,6 +27,10 @@ Open [the local portrait](http://127.0.0.1:8076/). The face follows the loaded m
 The canvas always uses the display pixel ratio. **Hair resolution → Auto** targets 60 FPS by scaling the hair buffer between 50% and 100% in each dimension. **Native** keeps the hair at full resolution. All 99,186 curves remain active. The face, eyebrows, eyelashes and facial hairs stay at native resolution in both modes. The upper-left FPS counter counts completed GPU frames, including while playback is paused. The browser can still present them unevenly. Both idle and v10 limit outstanding work to two frames. Auto checks sustained frame times before allocating a larger layer and waits 12 seconds before retrying a size that caused renewed frame drops.
 
 **Hair anti-aliasing** defaults to **Low** to reduce sparkle during motion. **High** softens more detail. Both settings reduce the variation of subpixel highlights and filter the scalp hair and its coverage together after skin diffusion. At native resolution the filtered hair pass reuses the scene’s 4× MSAA colour buffer and opaque depth after the scene resolves. Reduced-resolution hair needs its own depth pass to match the sample grid. At full resolution, the groom draws directly into the scene when both hair anti-aliasing and depth of field are off. Depth of field needs the separate hair opacity even with hair anti-aliasing off. The filter uses only the current frame and is independent of motion blur. Portrait F exports bypass it.
+
+## Loading progress
+
+The startup bar counts the WebAssembly module, motion, hair, audio, textures and shaders included in the selected build. `web/publish.sh` records their combined file size in the page so the total appears before the first response arrives. The viewer counts bytes as it reads them, then keeps the completed bar visible during renderer setup. HTTP compression and caching can reduce the network transfer. The counter measures the files the viewer receives after HTTP decompression, excluding the page and its JavaScript.
 
 ## Depth of field
 

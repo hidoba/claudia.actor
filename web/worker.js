@@ -4,12 +4,9 @@
 import { compile } from './compile.js';
 
 const jobs = {
-  async image(url) {
-    const response = await fetch(url);
-    if (!response.ok) throw Error(`HTTP ${response.status}`);
-    const blob = await response.blob();
+  async image(blob) {
     const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-    postMessage({ result: { bitmap, size: blob.size } }, [bitmap]);
+    postMessage({ result: bitmap }, [bitmap]);
   },
   // All state of the core is in its memory, so a copy of that is a started core.
   async core(module) {

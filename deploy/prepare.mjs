@@ -14,10 +14,12 @@ const limit = 25 * 1024 * 1024;
 await rm(out, { recursive: true, force: true });
 await mkdir(release, { recursive: true });
 
+let downloadBytes = 0;
 async function asset(file) {
   const source = join(input, file);
   const info = await stat(source);
   assert(info.isFile() && info.size > 0 && info.size <= limit, file);
+  if (!file.endsWith('.js')) downloadBytes += info.size;
   await copyFile(source, join(release, file));
 }
 
@@ -41,6 +43,8 @@ for (const name of textures) await asset(`textures/${name}.avif`);
 
 // A Pages asset must fit in 25 MiB. Keep a single file in the local build.
 const groom = await readFile(join(input, 'groom.bin'));
+downloadBytes += groom.length;
+assert(page.includes('data-download-bytes="' + downloadBytes + '"'), 'Download total must match published assets');
 const chunk = 20 * 1024 * 1024;
 const count = Math.ceil(groom.length / chunk);
 assert(count > 0);
@@ -77,16 +81,10 @@ const meta = `<title>${title}</title>
 <meta name="twitter:description" content="${description}">
 <meta name="twitter:image" content="${image}">
 <meta name="twitter:image:alt" content="${alt}">`;
-// Visitors should be able to open the exact source behind a given deployment,
-// including while the next commit is still being built.
-const repo = 'https://github.com/hidoba/claudia.actor';
-const commit = process.env.CF_PAGES_COMMIT_SHA;
-if (commit) assert.match(commit, /^[a-f0-9]{40}$/);
 const html = page
   .replace('data-groom data-performance', `data-groom data-performance data-groom-parts="${count}"`)
-  .replace('<title>super-real</title>', meta)
-  .replace(repo, commit ? `${repo}/tree/${commit}` : repo);
-if (commit) assert(html.includes(`${repo}/tree/${commit}`));
+  .replace('<title>super-real</title>', meta);
+assert(html.includes('href="https://github.com/hidoba/claudia.actor"'));
 await writeFile(join(out, 'index.html'), html);
 // Preserve the old preview URL for sites that still have its metadata cached.
 for (const name of ['claudia.jpg', 'claudia-social.jpg']) await copyFile(join('docs', name), join(out, name));
