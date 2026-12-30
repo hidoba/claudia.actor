@@ -52,7 +52,7 @@ Start with [the renderer architecture](ENGINE.md) or [the studio guide](studio/R
 
 ## Deployment
 
-Cloudflare Pages watches `claudia`. A push runs [the build and tests](deploy/pages.sh), then publishes `zig-out/pages` to [claudia.actor](https://claudia.actor). The [packaging step](deploy/prepare.mjs) splits the hair buffer into three files to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size). The browser reassembles them in order. The local Zig build uses a single buffer.
+Each push to `claudia` runs [a GitHub Actions workflow](.github/workflows/pages.yml) that calls a Cloudflare Pages deploy hook for that branch. Pages runs [the build and tests](deploy/pages.sh), then publishes `zig-out/pages` to [claudia.actor](https://claudia.actor). The [packaging step](deploy/prepare.mjs) splits the hair buffer into three files to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size). The browser reassembles them in order. The local Zig build uses a single buffer.
 
 ## Credits and license
 

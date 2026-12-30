@@ -1,51 +1,21 @@
-name: Website
+name: Deploy Claudia
 
-# Tests, builds and publishes the page on every push to main. Once per repository: Settings > Pages > Source > GitHub Actions.
 on:
   push:
-    branches: [main]
+    branches: [claudia]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
-concurrency:
-  group: github-pages
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  build:
+  publish:
+    if: github.repository == 'hidoba/claudia.actor' && github.ref == 'refs/heads/claudia'
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Get Zig
+      - name: Request the production build on Cloudflare Pages
         env:
-          ZIG: zig-x86_64-linux-0.17.1
-          SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          PAGES_HOOK: ${{ secrets.CLAUDIA_PAGES_HOOK }}
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/0.17.1/$ZIG.tar.xz"
-          echo "$SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          tar xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$ZIG" >> "$GITHUB_PATH"
-      - name: Test and build
-        run: |
-          zig build install test
-          cp LICENSE NOTICE core/*.license zig-out/web/
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: zig-out/web
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v5
+          test -n "$PAGES_HOOK"
+          curl --silent --fail --max-time 60 --request POST --output /dev/null "$PAGES_HOOK"
