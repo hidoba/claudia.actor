@@ -46,7 +46,7 @@ If the portrait runs slowly, leave **Hair resolution** on **Auto** and try switc
 - **Performance.** The offline tools combine GNM expression controls, MediaPipe landmarks, and manual corrections. The resulting 2,152 samples form an 89.67-second loop. The browser interpolates between poses at display time.
 - **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. The camera stays fixed until you move it. The recorded take uses the audio clock to keep the lips in sync.
 - **Hair.** A two-link solver drives groups of strands. The bob responds to gravity while the roots and star clip follow the skull.
-- **Light and focus.** Side lights come up in sequence before the front studio light settles. Focus follows the nearer eye with a short delay. The hair and skin layers are filtered separately so fine strands can fall out of focus.
+- **Light and focus.** Side lights come up in sequence before the front studio light settles. The opening lasts 1.48 seconds and respects your device’s reduced motion setting. Focus follows the nearer eye with a short delay. The hair and skin layers are filtered separately so fine strands can fall out of focus.
 
 Start with [the renderer architecture](ENGINE.md) or [the studio guide](studio/README.md). The latter covers the rig, materials, offline packers, expression checks, and still export. Raw production exports and reference videos stay outside this repository.
 

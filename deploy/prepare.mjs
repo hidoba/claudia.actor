@@ -1,6 +1,6 @@
 // Build a clean Pages artifact. Never publish local previews or reference frames.
 import assert from 'node:assert/strict';
-import { readFile, writeFile, copyFile, mkdir, readdir, stat, rm } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, mkdir, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const src = 'zig-out/claudia-hair';
@@ -24,12 +24,20 @@ async function asset(file) {
 for (const name of ['avatar.wasm', 'idle.bin', 'performance.wav',
   'avatar.js', 'worker.js', 'panel.js', 'compile.js', 'groom.js', 'hair-dynamics.js',
   'idle.js', 'performance.js', 'lens.js', 'motion.js', 'portrait.js']) await asset(name);
-for (const [dir, suffix] of [['shaders','.wgsl'], ['textures','.avif']]) {
-  await mkdir(join(release, dir), {recursive:true});
-  for (const name of await readdir(join(input, dir))) {
-    if (name.endsWith(suffix)) await asset(join(dir, name));
-  }
+// Fail the build on a missing runtime dependency. Don't copy any extra
+// texture experiments or diagnostic outputs from a local build directory.
+const shaders = [
+  'common', 'lighting', 'shadow', 'background', 'skin', 'eye', 'mouth', 'clothes',
+  'hair', 'sss', 'post', 'groom', 'groom_depth', 'velocity', 'shutter', 'lens',
+];
+const textures = ['skin-albedo', 'enamel', 'eye', 'body'];
+for (const name of ['skin-detail', 'skin-micro', 'dental']) {
+  for (const plane of 'xyzw') textures.push(`${name}-${plane}`);
 }
+await mkdir(join(release, 'shaders'));
+await mkdir(join(release, 'textures'));
+for (const name of shaders) await asset(`shaders/${name}.wgsl`);
+for (const name of textures) await asset(`textures/${name}.avif`);
 
 // A Pages asset must fit in 25 MiB. Keep a single file in the local build.
 const groom = await readFile(join(input, 'groom.bin'));
@@ -48,6 +56,9 @@ const meta = `<title>Claudia · Interactive WebGPU portrait</title>
 <meta property="og:title" content="Claudia · Interactive WebGPU portrait">
 <meta property="og:description" content="A real-time 3D character with tracked expressions, strand hair and studio lighting.">
 <meta property="og:image" content="https://claudia.actor/claudia.jpg">
+<meta property="og:image:alt" content="Claudia in a studio portrait rendered with WebGPU">
+<meta property="og:image:width" content="1152">
+<meta property="og:image:height" content="796">
 <meta property="og:url" content="https://claudia.actor/">
 <meta name="twitter:card" content="summary_large_image">`;
 await writeFile(join(out, 'index.html'), page
