@@ -1,83 +1,67 @@
-# super-real
+# Claudia
 
-A realistic 3D head that runs live in your browser. Turn him around, change his expression, and talk with him.
-**[Try it](https://ddalcu.github.io/super-real/)**
+**[Open the live portrait](https://claudia.actor)** · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
 
-![super-real, rendered live](docs/super-real.jpg)
+Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Play the recorded take, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
 
-He blinks, looks around and moves his lips to speech. The engine is made from scratch: a Zig core compiled to WebAssembly, WGSL shaders and
-a small WebGPU host, without a 3D engine. The man does not exist. His face comes from AI-generated pictures.
+This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David Dalcu](https://x.com/ddalcu)**. The [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) adds a new character, tracked face and upper-body motion, strand hair, and a studio camera to David’s Zig, WebAssembly, and WebGPU renderer. It’s the default branch and runs the live site. The [`main` branch](https://github.com/hidoba/claudia.actor/tree/main) retains the original renderer and its [demo instructions](SUPER-REAL.md).
 
-By the maker of [MLX-Serve](https://mlxserve.com) and [Mote](https://github.com/ddalcu/mote), which both had a part in this, see [below](#built-with).
+[![Claudia in the WebGPU studio, with a black bob, copper fringe and orange star clip](docs/claudia.jpg)](https://claudia.actor)
 
-## He follows your face
+## Try it
 
-Press "Follow my face" and allow the camera: he turns, looks, blinks and moves his face as you do. The face model is downloaded only when you click (36 MB),
-and the camera pictures never leave your device. With a slow graphics card he follows in steps.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 91 MB. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
-## Talk with him
+| Action | What to look for |
+| --- | --- |
+| Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Watch the reflections move across the eyes. |
+| Select **Play v10** | A ten-second performance plays with synchronized audio. Pause or scrub to inspect a pose from another angle. |
+| Select the return arrow | Claudia blends back into the six-take idle loop. The camera stays where you left it. |
+| Open **Controls** | Adjust the aperture, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
 
-Type or speak, and he answers aloud with moving lips. The language model, LFM3-Audio-2B, runs in your browser and not on a server. It is
-downloaded from Hugging Face only when you click (1.23 GB), and your browser keeps it for the next visit.
+## Run it locally
 
-"Finer lips and nods" lets [callable-lipsync](https://github.com/callabledev/callable-lipsync), a small speech model for the face, move his mouth, brows and
-head instead of the built-in one. It is downloaded only when you click (18 MB), and he answers about a third of a second later. It works for
-your own voice too: "The same with finer lips" below "Lips follow my microphone".
-
-## Run it
-
-You need Zig 0.17.1 and a browser with WebGPU.
+Build from `claudia` with [Zig 0.17.1](https://ziglang.org/download/), [Node.js 24](https://nodejs.org/), Python 3 for the local server, and a POSIX shell. The packed character and performances are in Git. A regular clone includes everything required to run the portrait.
 
 ```sh
-zig build                                      # the web page, in zig-out/web
-python3 -m http.server -d zig-out/web          # then open http://localhost:8000
-
-zig build test
+git clone --branch claudia https://github.com/hidoba/claudia.actor.git
+cd claudia.actor
+zig build -Dhair -Dperformance install test
+python3 -m http.server 8000 --bind 127.0.0.1 --directory zig-out/claudia-hair
 ```
 
-Every push to `main` publishes the page with GitHub Pages.
+Open **[localhost:8000](http://localhost:8000/)**. WebGPU needs a secure context. Use HTTPS when serving the portrait to another device.
 
-## How it works
+| Build | Output | Scene |
+| --- | --- | --- |
+| `zig build -Dhair -Dperformance` | `zig-out/claudia-hair` | The live site’s portrait, full hair, tracked idle and voiced take |
+| `zig build -Dhair` | `zig-out/claudia-hair` | Studio portrait with hair and the listening idle |
+| `zig build -Dclaudia` | `zig-out/claudia` | Lightweight portrait without scalp hair |
+| `zig build` | `zig-out/web` | The original super-real demo |
 
-| Folder | What it holds |
-|---|---|
-| `core/` | The Zig core: shape, facial movement, hair, speech to lip movement, camera |
-| `shaders/` | The WGSL shaders |
-| `web/` | The page: it draws what the core describes and passes on input. `web/textures/` holds the finished textures, `web/mote/` the language model engine |
+If the portrait runs slowly, leave **Hair resolution** on **Auto** and try switching **Depth of field** off. Auto reduces the resolution of the hair layer while keeping the face at display resolution and all 99,186 hair curves active.
 
-The core changes the shape on the CPU once per frame. The shaders then add shadows, light that spreads through the skin, and film-like
-color. The textures were made by comparing the render with the pictures and correcting the skin and clothes until both came close.
+## How the portrait moves
 
-`ENGINE.md` describes the interfaces between the parts and the texture layout.
+- **Performance.** The offline tools combine GNM expression controls, MediaPipe landmarks, and manual corrections. The resulting 2,152 samples form an 89.67-second loop. The browser interpolates between poses at display time.
+- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. The camera stays fixed until you move it. The recorded take uses the audio clock to keep the lips in sync.
+- **Hair.** A two-link solver drives groups of strands. The bob responds to gravity while the roots and star clip follow the skull.
+- **Light and focus.** Side lights come up in sequence before the front studio light settles. The opening lasts 1.48 seconds and respects your device’s reduced motion setting. Focus follows the nearer eye with a short delay. The hair and skin layers are filtered separately so fine strands can fall out of focus.
 
-## Sources
+Start with [the renderer architecture](ENGINE.md) or [the studio guide](studio/README.md). The latter covers the rig, materials, offline packers, expression checks, and still export. Raw production exports and reference videos stay outside this repository.
 
-- **Lip movement:** the weights in `core/voice.bin` were trained on the CMU ARCTIC speech recordings. Their license is in `core/voice.bin.license`.
-- **Head standard:** the skin uses the mesh, texture layout and movement names of [GNM Head](https://github.com/google/GNM) by Google, under
-  the Apache License 2.0. The license is in `core/gnm.bin.license`.
-- **Face model:** not part of this project. The page downloads the landmark model of GNM Head by Google from Hugging Face on request, and LiteRT.js by
-  Google, which runs it, from jsDelivr. Both are under the Apache License 2.0.
-- **Shapes:** made from the pictures with the help of Pixal3D scans, generated on MLX-Serve.
-- **Language model:** not part of this project. The page downloads it from Hugging Face on request, under the LFM Open License.
-- **Finer lips and nods:** callable-lipsync is not part of this project either. The page downloads it from jsDelivr on request, under the Apache
-  License 2.0.
+## Deployment
 
-## Built with
+Cloudflare Pages automatically builds the [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) and publishes it to [claudia.actor](https://claudia.actor). A GitHub push webhook calls the Pages deploy hook for that branch. To retry a build without a new commit, run [Deploy Claudia](https://github.com/hidoba/claudia.actor/actions/workflows/pages.yml) on `claudia`.
 
-**[MLX-Serve](https://mlxserve.com): run open models on your Mac.** Chat, coding agents, images, video, music, speech and 3D in one native app,
-with one local server that speaks the OpenAI, Anthropic and Ollama APIs. It works offline, without Python or an account, and is MIT licensed.
-The 3D scans behind his head were generated on it. [Download for Mac](https://github.com/ddalcu/mlx-serve/releases/latest/download/MLX-Serve.dmg)
-or see the [source](https://github.com/ddalcu/mlx-serve).
+To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) splits the hair buffer into three parts to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size) and checks the download total against the published assets. The browser reassembles the parts in order. A regular local Zig build uses a single buffer.
 
-**[Mote](https://github.com/ddalcu/mote): a tiny inference engine in Zig and Metal.** A standalone binary of about 1 MB that runs Qwen4-35B-A3B on
-Apple Silicon, with a coding agent for the terminal and an OpenAI-compatible API. Its browser version is what lets him listen and talk.
-[Try its voice chat](https://ddalcu.github.io/mote/).
+## Credits and license
 
-## License
+- Demo and 3D by [@grankovsky](https://x.com/grankovsky)
+- Based on [super-real](https://github.com/ddalcu/super-real) by [David Dalcu](https://x.com/ddalcu)
+- Character by [@anabology](https://x.com/anabology)
 
-[AGPL-3.0](LICENSE) with a credit clause, see [NOTICE](NOTICE). You may use, change and share super-real, also commercially, as long as you
+The renderer uses [GNM Head](https://github.com/google/GNM) by Google. The optional listening idle was adapted from the [gaussian.skin](https://gaussian.skin) demo.
 
-- show credit where users can easily see it, and
-- publish the source code of your version under the same license, also when it only runs on a website.
-
-`NOTICE` lists the parts made by others.
+This fork retains the upstream [AGPL-3.0 license](LICENSE) and [credit and origin terms](NOTICE). Keep the visible upstream credit and link when redistributing a modified interface. See the [GNM](core/gnm.bin.license) and [voice](core/voice.bin.license) notices for third-party components.

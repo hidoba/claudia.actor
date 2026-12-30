@@ -2,6 +2,8 @@
 
 How the parts of super-real fit together: a Zig core compiled to WebAssembly, WGSL shaders, and a small browser host.
 
+This document describes the original [super-real demo](SUPER-REAL.md). The [Claudia studio guide](studio/README.md) covers the alternative character, motion, hair and camera on the [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia). Claudia runs from recorded motion and does not request camera or microphone access.
+
 ## Space
 Millimetres. Origin between the outer eye corners, +x to the viewer's right, +y up, +z out of the face. Right handed, counter-clockwise
 front faces, clip depth 0..1, depth test less. "Left" always means the viewer's left (x < 0). Colors are linear Rec.709 in shaders.
