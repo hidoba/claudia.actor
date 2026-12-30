@@ -18,18 +18,41 @@ fn srgb(c: vec3f) -> vec3f {
   return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308));
 }
 
+// Studio 161 with the Studio 168 skin and lens response. The live pass
+// evaluates the colour curve once. The plate export resolves HDR first.
+fn portrait_film(light: vec3f, uv: vec2f) -> vec3f {
+  var c = pow(max(light,vec3f(0.)),vec3f(1./2.2));
+  let lo = exp(-pow(c/.174,vec3f(1.78)));
+  c = c * (1.-.083*lo) + vec3f(.097,.105,.084)*lo;
+  c += vec3f(.004,.013,.018)*saturate(c/.43);
+  let warm = saturate((c.r-c.b)*5.);
+  let g = (c.g-.43)/.23;
+  c += vec3f(.022,.009,0.)*warm*exp(-g*g) - vec3f(.009*(1.-warm),0.,.012*lo.b);
+  let skinWeight = warm*saturate((c.r-.30)*3.1);
+  c += skinWeight*(vec3f(-.014,-.010,.010) + saturate((uv.y-.6)*6.)*vec3f(.020,.016,.004));
+  let neutral = (1.-warm)*saturate((c.g-.30)*3.)*saturate((.83-c.g)*7.);
+  c += neutral * (min(uv.y,.67)*.052-.015 + vec3f(.006,.017,.015) - uv.x*vec3f(.038,.052,.059)
+                    - vec3f(0.,0.,.012*saturate(1.-uv.y*3.4)) - .017*saturate((uv.y-.28)/.4));
+  let shade = (c.g-.242)/.088;
+  c += vec3f(.017,.027,.020)*exp(-shade*shade);
+  c += vec3f(.013,.028,.030)*saturate((c.r-.70)/.22)*saturate((c.r-c.b)/.085);
+  c = min(c,1.-.14*exp(-max(vec3f(0.),c-.86)/.14));
+  return c + vec3f(-.007,.003,.012)*warm;
+}
+
 fn hash(p: vec2f) -> f32 {
   let q = fract(p * vec2f(0.1031, 0.1030));
   let r = q + dot(q, q.yx + 33.33);
   return fract((r.x + r.y) * r.x);
 }
 
-fn light_at(at: vec2i) -> vec4f {
+fn light_at(pixel: vec2i) -> vec4f {
+  let at = clamp(pixel, vec2i(0), vec2i(textureDimensions(scene))-1);
   let s = textureLoad(skin, at, 0);
   return vec4f(textureLoad(scene, at, 0).rgb + s.rgb, s.a);
 }
 
-@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+fn resolve_light(p: vec4f) -> vec3f {
   let at = vec2i(p.xy);
   // Soften the transition where the depth of the skin jumps.
   let center = light_at(at);
@@ -41,10 +64,20 @@ fn light_at(at: vec2i) -> vec4f {
   let resolved = (2.0 * center.rgb + a.rgb + b.rgb + d.rgb + e.rgb) / 6.0;
   var light = select(center.rgb, resolved, jump > 15.0);
   if (STUDIO) {
+    if (frame.sh[7].w >= 2.) { return light; }
     // At portrait distance the lashes and flash are subpixel features.
     // Reuse the depth-edge taps for a small reconstruction filter, fading
     // it out as the viewer zooms close enough to resolve the strands.
     let scale = frame.params.y;
+    // Resolve sub-pixel dental edges in linear light. Include only mouth
+    // pixels in this filter, never soften the lip texture or gloss.
+    if (textureLoad(scene,at,0).a > 2.45 && center.a < .01) {
+      let r = i32(clamp(round(scale*.30),1.,4.));
+      let q = vec2i(r,r);
+      let blur = light_at(at+q).rgb + light_at(at-q).rgb +
+                 light_at(at+vec2i(r,-r)).rgb + light_at(at+vec2i(-r,r)).rgb;
+      light = mix(resolved,blur*.25,.31);
+    }
     var coverage = 0.;
     for (var i = 0u; i < 2u; i++) {
       let clip = frame.view_proj * vec4f(frame.eye[i].xyz + 10.*frame.gaze[i].xyz, 1.);
@@ -54,7 +87,18 @@ fn light_at(at: vec2i) -> vec4f {
     }
     light = mix(light, resolved, coverage * (1.-smoothstep(3.,8.,scale)));
   }
-  let c = srgb(tonemap(light * frame.params.x));
+  return light;
+}
+
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let light = resolve_light(p);
+  if (STUDIO && frame.sh[7].w >= 2.) { return vec4f(light,1.); }
+  return display_light(p,light);
+}
+
+fn display_light(p: vec4f, light: vec3f) -> vec4f {
+  var c = srgb(tonemap(light * frame.params.x));
+  if (STUDIO && frame.sh[7].w == 1.) { c = portrait_film(light, p.xy * frame.viewport.zw); }
   // Triangular noise, strongest in the midtones; also hides 8 bit banding in the sky.
   let shift = fract(frame.camera.w * 7.13) * 512.0;
   let grain = hash(p.xy + shift) + hash(p.yx + shift + 91.7) - 1.0;

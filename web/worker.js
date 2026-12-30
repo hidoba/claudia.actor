@@ -27,10 +27,10 @@ const jobs = {
     const { layouts, buffers = [], targets = [], depthStencil, multisample } = description;
     const buffer = device.createBuffer({ size: 4096, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX });
     const view = (format, sampleCount) => device.createTexture({ size: [1, 1], format, sampleCount,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | (sampleCount ? 0 : GPUTextureUsage.TEXTURE_BINDING) }).createView();
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }).createView();
     const resource = ({ buffer: isBuffer, sampler, texture }) => isBuffer ? { buffer }
       : sampler ? device.createSampler({ compare: sampler.type === 'comparison' ? 'less' : undefined })
-        : view(texture.sampleType === 'depth' ? 'depth32float' : 'rgba8unorm');
+        : view(texture.sampleType === 'depth' ? 'depth32float' : 'rgba8unorm', texture.multisampled ? 4 : 1);
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
       colorAttachments: targets.map(({ format }) => ({ view: view(format, multisample?.count), loadOp: 'clear', storeOp: 'discard' })),

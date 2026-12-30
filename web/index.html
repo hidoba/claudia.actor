@@ -52,18 +52,58 @@
   #credit { position: fixed; bottom: 10px; left: 12px; font-size: 11px; color: white; background: #18181a96; padding: 3px 8px; border-radius: 6px }
   #credit a { color: inherit }
   html[data-portrait=claudia] body { background: #aaafb5 }
+  html[data-portrait=claudia][data-performance][data-groom] body { background: #0a0c11 }
+  html[data-portrait=claudia][data-performance][data-groom] canvas { transition: none }
+  html[data-portrait=claudia] #credit {
+    bottom: calc(12px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left));
+    box-sizing: border-box; max-width: calc(100vw - 24px); padding: 7px 11px; border-radius: 10px;
+    background: #171412d9; color: #fffcf8de; font-size: 12px; line-height: 1.6
+  }
+  #credit span { display: block }
+  #credit span a { color: #ffebce; text-decoration-color: #ffdfb485; text-underline-offset: 2px; font-weight: 550 }
+  #credit span a:hover, #credit span a:focus-visible { color: white; text-decoration-color: currentColor }
+  @media (max-width: 1160px) {
+    html[data-portrait=claudia] #performance { bottom: calc(94px + env(safe-area-inset-bottom)) }
+  }
+  @media (max-width: 680px) {
+    html[data-portrait=claudia] #credit { left: 50%; transform: translateX(-50%); width: max-content; text-align: center; font-size: 11px }
+    html[data-portrait=claudia] #performance { bottom: calc(87px + env(safe-area-inset-bottom)) }
+  }
+  #loading {
+    position: fixed; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    box-sizing: border-box; width: min(328px, 90vw); padding: 20px 22px; border-radius: 16px;
+    background: #201c19f5; color: #fffcf8; box-shadow: 0 10px 32px #21191226;
+    font: 14px/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums
+  }
+  #loading header { display: flex; justify-content: space-between; gap: 8px; font-weight: 600 }
+  #loading output { color: #ffdfb4 }
+  #loading progress { display: block; width: 100%; height: 6px; margin: 13px 0 9px; accent-color: #ffcc89 }
+  #loading progress[value] { appearance: none; border: 0; border-radius: 6px; overflow: hidden; background: #ffffff29 }
+  #loading progress[value]::-webkit-progress-bar { background: transparent }
+  #loading progress[value]::-webkit-progress-value { background: #ffcc89 }
+  #loading progress[value]::-moz-progress-bar { background: #ffcc89 }
+  #loading small { display: block; font-size: 13px; color: #fffcf8c9; overflow-wrap: anywhere }
+  #loading button { margin-top: 14px; cursor: pointer; border: 0; border-radius: 16px; padding: 6px 16px; background: #ffdfb4; color: #211912; font: inherit }
   [hidden] { display: none !important }
 </style>
 <body>
 <script>
   const claudia = document.documentElement.dataset.portrait === 'claudia';
-  if (claudia) document.title = 'Claudia · Super Real';
+  if (claudia) document.title = 'Claudia · Interactive WebGPU portrait';
   else document.body.append(Object.assign(new Image(), { src: 'poster.avif', alt: '' }));
 </script>
 <canvas aria-label="Animated 3D portrait. Drag to look around, scroll or pinch to zoom."></canvas>
+<section id="loading" hidden>
+  <header><span role="status">Loading Claudia</span><output aria-live="off"></output></header>
+  <progress aria-label="Portrait download"></progress>
+  <small>Starting the viewer…</small>
+  <button type="button" hidden>Retry</button>
+</section>
+<noscript>Enable JavaScript to view this portrait.</noscript>
 <p role="alert" hidden></p>
 <details id="panel" hidden>
   <summary>Controls</summary>
+  <template id="extras">
   <section>
     <h2>Expression</h2>
     <div id="moods" class="grid"></div>
@@ -79,14 +119,58 @@
   <section id="talk" hidden>
     <h2>Talk with him</h2>
   </section>
+  </template>
 </details>
 <small id="credit">Based on <a href="https://github.com/ddalcu/super-real" target="_blank" rel="noopener">super-real</a> by David Dalcu</small>
 <script>
+  const extras = document.querySelector('#extras');
   if (claudia) {
-    document.querySelector('#talk h2').textContent = 'Talk with Claudia';
-    document.querySelector('#credit').prepend('Claudia · ');
+    extras.remove();
+    document.querySelector('#credit').innerHTML = `
+      <span>Demo and 3D by <a href="https://x.com/grankovsky" target="_blank" rel="noreferrer">@grankovsky</a> · <a href="https://github.com/hidoba/claudia.actor" target="_blank" rel="noreferrer">Source</a></span>
+      <span>Renderer · Based on <a href="https://github.com/ddalcu/super-real" target="_blank" rel="noreferrer">super-real</a> by <a href="https://x.com/ddalcu" target="_blank" rel="noreferrer">David Dalcu</a></span>
+      <span>Character by <a href="https://x.com/anabology" target="_blank" rel="noreferrer">@anabology</a></span>`;
+    // Keep this in the page so failed module downloads also have a visible error.
+    const box = document.querySelector('#loading');
+    const bar = box.querySelector('progress'), label = box.querySelector('small');
+    const retry = box.querySelector('button'), percent = box.querySelector('output');
+    let timer;
+    retry.onclick = () => location.reload();
+    box.update = (message, fraction) => {
+      clearTimeout(timer);
+      box.hidden = !message;
+      if (!message) return;
+      label.textContent = message;
+      retry.hidden = true;
+      if (fraction == null) bar.removeAttribute('value');
+      else bar.value = fraction;
+      percent.textContent = fraction == null ? '' : Math.floor(100 * fraction) + '%';
+      timer = setTimeout(() => {
+        label.textContent = message + ' · Taking longer than usual';
+        retry.hidden = false;
+      }, 12000);
+    };
+    box.fail = error => {
+      clearTimeout(timer);
+      box.hidden = retry.hidden = false;
+      bar.hidden = true;
+      label.style.marginTop = '8px';
+      percent.textContent = '';
+      box.querySelector('[role=status]').textContent = 'Claudia couldn’t load';
+      label.textContent = error.message || String(error);
+      box.update = () => {}; // Ignore outstanding downloads after a failure.
+    };
+    box.update(label.textContent);
+  } else extras.replaceWith(extras.content);
+</script>
+<script type="module">
+  try {
+    await import('./avatar.js');
+    await import('./panel.js');
+  } catch (error) {
+    if (!claudia) throw error;
+    document.querySelector('#loading').fail(error);
+    console.error(error);
   }
 </script>
-<script type="module" src="avatar.js"></script>
-<script type="module" src="panel.js"></script>
 </html>

@@ -1,17 +1,17 @@
 # Claudia studio portrait
 
-This modification adds a local portrait to [super-real by David Dalcu](https://github.com/ddalcu/super-real). It uses the original WebGPU render passes, Zig SIMD deformer, live rig, audio input, and face guide. The camera, lighting, clothing, eye and skin shading are adapted to the studio shot. Both Claudia builds include eyebrows and eyelashes.
+This fork adds the [Claudia portrait](https://claudia.actor) to [super-real by David Dalcu](https://github.com/ddalcu/super-real). It uses the original WebGPU render passes, Zig SIMD deformer, live rig and recorded face guide. The camera, lighting, clothing, eye and skin shading are adapted to the studio shot. Both Claudia builds include eyebrows and eyelashes.
 
 ## Build and view
 
-Use Zig 0.17.1 and a WebGPU browser. The optional test also uses Node.js. With the local asset pack present, run these commands from the repository root for the studio bob and star clip.
+For the public site build, start with the [v10 performance](#studio-v10-performance). The commands below build the listening idle with the bob and star clip. Use Zig 0.17.1, Node.js 24, Python 3 and a WebGPU browser. Run from the repository root.
 
 ```sh
 zig build -Dhair install test
 python3 -m http.server 8077 --bind 127.0.0.1 --directory zig-out/claudia-hair
 ```
 
-Open [Claudia with hair](http://127.0.0.1:8077/). **Controls → Hair** switches between Full (24,576 curves), Light (12,288 curves), and Off. **Turn** orbits the camera. **Shake** and **Nod** move the head and the hair tips. Use **Skin** for a 3.55× close-up or **Cheek L** and **Cheek R** for angled views. **Front** resets the camera.
+Open [Claudia with hair](http://127.0.0.1:8077/). Drag to orbit around the initial head position. Scroll or pinch to zoom. For the recorded performance, use the [v10 build](#studio-v10-performance).
 
 To leave scalp hair and the clip out of the download, use the smaller build.
 
@@ -20,48 +20,135 @@ zig build -Dclaudia install test
 python3 -m http.server 8076 --bind 127.0.0.1 --directory zig-out/claudia
 ```
 
-Open [the local portrait](http://127.0.0.1:8076/). Drag to orbit, scroll to zoom, or use Controls for expressions and views. The eyes follow the pointer. The normal `zig build` still produces the upstream portrait under `zig-out/web`.
+Open [the local portrait](http://127.0.0.1:8076/). The face follows the loaded motion automatically. The normal `zig build` still produces the upstream portrait under `zig-out/web`.
 
-**Controls → Render resolution** reports actual canvas pixels and the percentage of native width. Claudia defaults to **Native**, which includes the screen's device pixel ratio. Select **Auto** to trade resolution for frame rate on slower hardware.
+The canvas always uses the display pixel ratio. **Hair resolution → Auto** targets 60 FPS by scaling the hair buffer between 50% and 100% in each dimension. **Native** keeps the hair at full resolution. All 99,186 curves remain active. The face, eyebrows, eyelashes and facial hairs stay at native resolution in both modes. The upper-left FPS counter counts completed GPU frames, including while playback is paused. The browser can still present them unevenly. Both idle and v10 limit outstanding work to two frames. Auto checks sustained frame times before allocating a larger layer and waits 12 seconds before retrying a size that caused renewed frame drops.
+
+**Hair anti-aliasing** defaults to **Low** to reduce sparkle during motion. **High** softens more detail. Both settings reduce the variation of subpixel highlights and filter the scalp hair and its coverage together after skin diffusion. At native resolution the filtered hair pass reuses the scene’s 4× MSAA colour buffer and opaque depth after the scene resolves. Reduced-resolution hair needs its own depth pass to match the sample grid. At full resolution, the groom draws directly into the scene when both hair anti-aliasing and depth of field are off. Depth of field needs the separate hair opacity even with hair anti-aliasing off. The filter uses only the current frame and is independent of motion blur. Portrait F exports bypass it.
+
+## Depth of field
+
+In the studio hair build, **Controls → Depth of field** defaults to **On** at **f/4**. Select **Off** to disable the effect. Moving **Aperture** turns it back on. Open toward f/1.2 for stronger blur or stop down toward f/16 for a deeper range of sharp detail. Exposure stays fixed. Motion blur has its own switch.
+
+Focus follows the nearer iris in the posed head and eases onto the back of the bob as the head turns away. The lens travels halfway in about 130 ms and 90% in about 300 ms, measured in inverse distance. A closer subject gives shallower focus at the same aperture. Zoom crops the existing lens.
+
+The lens saves the face and body before the groom reuses the depth buffer. Each scalp strand writes a signed blur radius weighted by its opacity, including transparent flyaways that leave the depth buffer untouched. The renderer filters the two layers independently, then combines them in depth order over the unfiltered studio wall and flash shadow. Where a cheek hides part of the hair, the filter estimates hair color from the visible portion. It cannot recover exact detail behind an occluder.
+
+The fixed Poisson disk uses 24 taps plus the center at half resolution. In-focus pixels stay at native resolution. The blur radius is capped at 2.5% of the image height or 32 pixels, whichever is smaller. The lens reuses the lighting and diffusion buffers. Turning it off releases the extra textures. Portrait F exports bypass the effect.
+
+## Idle and motion blur
+
+The performance build starts with Claudia’s six expression takes. It plays an 89.67-second silent loop at a source rate of 24 Hz, interpolated at display rate. Playback follows takes 1, 5, 2, 3, 4, 6, putting the forward lean second. Take numbers here and in the calibration files refer to the original upload order. Clip 1 starts at frame 0. Clips 2 through 6 start at frame 24. A 16- or 20-frame transition blends local face shapes and joint transforms at each cut, including the wrap. The eyes lead the head and the torso follows. Play v10 and its audio remain available separately. In builds without a performance pack, the gaussian.skin listening tracks still play.
+
+The motion comes from the original 640 × 360 clips. MediaPipe Face Landmarker estimates rigid pose, both irises, eyelids and facial motion. The GNM head regressor supplies independent OpenXR facial controls, including asymmetric lip motion. The fitter combines those with measured eye edges, mouth landmarks and studio poses. Manual keys cover glances, eyelid timing, the bite in take 2 and changes in smile intensity. `expression_fit.csv` holds the measured residuals of the initial render by take and frame for the final offline correction. Reuse this calibration with these six takes. Running the final error report through the fitter again would apply a different calibration. In take 3 a hand hides the smile, so the mouth channels interpolate between frames 295 and 308. The rig covers the face, skull, neck, upper torso and shoulders. It has no hands or lower body. The visible shoulder line and clothing edges guide the chest and arm transforms. The pelvis stays fixed. A lumbar link follows an arc during the close approach in take 5. Shoulder slope, shirt edges and the head turn guide the rotations. The skeleton carries both neck joints and the head along fixed-length links. Independent clavicle turns lift the upper arms, shirt and shoulders relative to the torso. The camera, focal length and head scale stay fixed unless the viewer changes the camera.
+
+The fitter measures the bright, low-saturation tooth area inside the lips. It combines that measurement with lip separation, corner width and height, cheek lift and left-right asymmetry. This lets a small smile stay closed without suppressing a later jaw opening. At load time, the base mesh and the shared colour, roughness and normal coordinates taper the sides of the lower lip. This preserves the centre and the lip contact line for the idle loop and recorded playback. The closed and parted smiles have separate cheek, dimple and lip corrections in the mesh. Both smile shapes soften forward projection at the cheek pad before applying the fold detail, retaining cheek lift and wrinkle weights. A separate correction preserves lip volume when the corners stretch, tapering to zero at the lip seam. The shader follows each side’s smile weight to shade the folds, fading with the expression. The version 6 idle asset holds 136 channels per pose. Channel 131 releases the lip tuck independently of cheek compression during the held smile at the end of take 3.
+
+For these six takes, `corner_fit.csv` records the uncapped horizontal lip span and residual corner travel in millimetres. Measure the span between skin vertices 8029 and 9271 along the local head X axis. For spans over 68 mm, first ease the width toward 70 mm. Align the reference by lip centre, eye line and scale, then compare landmarks 61 and 291 with the projected seam vertices. Solve for each side’s inward and upward displacement using the projected effect of a 1 mm step along each morph. The fitter smooths those residuals and bakes them into channels 132–135, ordered from screen left to right in the front view. Recalibrate if the face topology or underlying expression tracks change.
+
+The browser loads the full motion before the first frame. Camera movement adjusts eye contact within reach of the viewer. Only the listening fallback adds pointer glances. The six tracked takes keep their own glances. Only the eyes respond to the camera. The head and shoulders retain their tracked motion. No webcam is used.
+
+### Recreate or check the expression loop
+
+Keep the supplied clip names. Set `MOVIES` to the six file paths in upload order as a Bash array. Set `MODEL` to the CPU face landmarker task and `WORK` to a local working directory. Rebuilding the pose data requires NumPy, SciPy, OpenCV, MediaPipe and ai-edge-litert. Set `GNM` to the model folder containing `gmr` and `xr`. The app builds from the included binaries without these tools.
+
+```sh
+python3 studio/observe_idle.py "$WORK" "$MODEL" "${MOVIES[@]}"
+python3 studio/observe_gnm.py "$GNM" "$WORK" "${MOVIES[@]}"
+python3 studio/pack_expressions.py "$WORK"
+zig build -Dhair -Dperformance install test
+```
+
+For reproducible comparison sheets, use Node with Playwright, sharp and FFmpeg. Set `CHROMIUM` to the local Chromium executable. The capture script requires an NVIDIA adapter and uses a private loopback page. It steps through exact pose times with cursor glances and motion blur disabled. The motion comparison uses a fixed camera gate. In the expression sheets, source and rendered crops are centred separately and scaled by face size using the same reference roll. The source is on the left. Frame numbers are zero-based. The 112 transitions have no reference image. When the side frames are present, the script pairs front and profile for these samples.
+
+```sh
+export __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json
+node studio/review_expressions.cjs zig-out/claudia-hair "$WORK/web" all
+node studio/review_expressions.cjs zig-out/claudia-hair "$WORK/web-side" all 90
+python3 studio/check_expressions.py "$WORK" "$WORK/web" "$MODEL"
+node studio/sheets_expressions.cjs "$WORK/web" "$WORK/sheets" "${MOVIES[@]}"
+```
+
+
+**Motion blur → On** uses a centred exposure of about 1/60 s. It projects the skinned mesh against its last pose and uses the projected head transform for the bob. Velocity is sampled at half resolution, while the scene and output stay at native resolution. The blur skips stills, pauses and discontinuous seeks. Select **Off** to compare without it.
+
+## Studio Portrait F
+
+The neutral pose uses zero eye rotation, relaxed shoulders and the fixed p000 lighting rig. With the performance pack installed, the neck uses the recorded rig’s skin weights. The 900 × 1200 gate uses 5996 px focal lengths, a centred principal point and a downward pitch of 9.65°. The standalone portrait scales this calibration to the viewport height.
+
+The standalone portrait uses one exposure, 4× MSAA, a gray review background and a shader approximation of the studio finish. The web materials approximate Unreal’s scattering, cloth and hair reflections. The camera, flash, fill, bounce and catchlight positions are in eye-centred millimetres. The v10 build uses the video lens, flash, wall and tone mapping from the first visible frame. The offscreen still export retains the Portrait F calibration.
+
+The interactive v10 studio meters the flash at the opening eye midpoint. Direct illumination uses the inverse square of each surface point's distance to the fixed flash, with the nearby catchlight evaluated separately on the skin and eyes. During the first 1.48 seconds, two side lights lead into the metered key and room fill. Reduced motion skips this reveal. Once it finishes, the wall and exposure are fixed. Zooming has no effect on incident light. The ambient room fill uses spherical harmonics and both lights share a filtered orthographic shadow map. This approximates the original studio without a second shadow pass.
+
+For the still, `renderPortrait()` renders 15 samples at the native gate with the studio subpixel offsets and flash pattern. Each sample uses both a black and a white background to recover fine strand transparency. The returned Float32Array contains mean linear RGB and transmittance in the layout used by the studio resolver. The export requires browser support for Float16Array. Run this in the browser console when playback is inactive.
+
+```js
+const { renderPortrait } = await import(new URL('avatar.js', document.baseURI));
+const plate = await renderPortrait();
+const link = document.createElement('a');
+link.download = 'portrait.rgba32f';
+link.href = URL.createObjectURL(new Blob([plate]));
+link.click();
+setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+```
+
+With the studio Python environment active and `CLAUDIA` pointing to the studio directory, run the following alongside the downloaded plate.
+
+```sh
+PYTHONPATH="$CLAUDIA/code" FILM161=1 STUDIO168=1 STUDIO162=1 python - <<'END'
+from develop import film_response
+import cv2, numpy as np
+plate = np.fromfile("portrait.rgba32f", "<f4").reshape(1200, 900, 4)
+alpha = (1 - plate[..., 3]).clip(0, 1)
+rgb = film_response(plate[..., :3] / np.maximum(alpha[..., None], .003), "r000", native=True)
+assert cv2.imwrite("WebGPU-Portrait-F.png", np.dstack((rgb[..., ::-1], np.rint(alpha*255).astype("uint8"))))
+END
+```
 
 ## Studio v10 performance
 
-With the private motion and voice pack present, build and serve the animated portrait locally.
+The claudia branch includes the packed character, voice and motion. Build and serve the animated portrait locally.
 
 ```sh
 zig build -Dhair -Dperformance install test
 python3 -m http.server 8084 --bind 127.0.0.1 --directory zig-out/claudia-hair
 ```
 
-Select **Play v10** for the ten-second take. The original recording drives the clock, including while muted. Drag the timeline to inspect a pose, pause to orbit the 3D scene, or choose **Live** to return to the interactive rig. No webcam, microphone or inference server is needed for playback.
+Select **Play v10** for the ten-second take. Playback blends in over 300 ms. The original recording drives the clock, with display timestamps smoothing small audio clock jumps. Drag the timeline to inspect a pose or pause to orbit the 3D scene. At the end, or when you click the curved return arrow, the rig blends back into interactive idle over 850 ms. The blend combines local face shapes before applying the skeleton and smoothly rotates the joints. Play, seek, replay and return preserve the current zoom and angle. Releasing a drag keeps the last view.
 
-The take reuses the studio GNM face solve with its gaze, blink and lip corrections. The fixed-camera solve supplies the head, two neck joints and upper spine. Torso movement was estimated from the visible upper body. There is no lower-body capture. The WebGPU renderer interpolates between 240 poses at 24 fps and reskins the character on each display frame. The camera stays fixed until you move it. **Follow my face** uses the separate live GNM guide.
+The take reuses the studio GNM face solve with its gaze, blink and lip corrections. The fixed-camera solve supplies the head trajectory and forward lean. The offline bake projects the original v10 shoulders through the original lens and matches the shoulder contour through the fixed lens at six columns. It adjusts the ribcage position and roll in 3D and distributes the change through both neck joints, leaving the head path intact. The shirt follows the ribcage as it does in the Unreal take. Each upper arm rotates around its own pivot, with skin weights and four corrective shapes fitted to the evaluated shoulder surface. Torso movement was estimated from the visible upper body. There is no lower-body capture. The packers precompute cubic coefficients from the 240 studio poses at 24 fps and from the idle recordings. The page loads the entire performance in WebAssembly and waits for the full idle clip before its first draw. Audio downloads in parallel and the player waits for the local audio blob. Playback evaluates the curves at the audio time and skins the character at display rate. It needs no motion requests during playback or seeking. The camera stays fixed until you move it.
 
-To regenerate the take on the export workstation, run the following after preparing the character assets. This step requires FFmpeg, the native evaluator, the matching `work/gs175` rig, `Claudia-Studio-v10-Motion.zip`, `Claudia-Studio-Fixed-Camera-Motion.zip` and `Claudia-Studio-v10.mp4` under the studio directory.
+To regenerate the take on the export workstation, run the following after preparing the character assets. This step requires FFmpeg, the native evaluator, the matching `work/gs175` rig, `Claudia-Studio-v10-Motion.zip`, `Claudia-Studio-Fixed-Camera-Motion.zip` and `Claudia-Studio-v10.mp4` under the studio directory. Set `STANDING_TAKE` to the matching fixed-camera export containing `base`, `standing.json`, `master/positions.jsonl` and the evaluated `master/mesh/p*Body.xyz` and `p*Face.xyz` files. Only repacking needs the original mesh sequence.
 
 ```sh
 python3 studio/pack_performance.py --studio "$CLAUDIA" --runtime "$ASSEMBLED_SO"
+python3 studio/pack_shoulders.py "$STANDING_TAKE" --v10 "$CLAUDIA/Claudia-Studio-v10-Motion.zip"
 ```
 
-The packer evaluates the corrected expressions, factors the animated mesh offsets into 36 sparse shapes, checks reconstruction error and writes `core/performance.bin` and `studio/performance.wav`. Keep both files and the resulting site private. The playback test exercises the compiled WebAssembly over the full take and checks camera stability, head scale, independent torso motion, blinks, speech, seeking and restoration of the live rig.
+The packer evaluates the corrected expressions, factors the animated mesh offsets into 36 sparse shapes, checks reconstruction error and writes `core/performance.bin` and `studio/performance.wav`. The shoulder packer uses the resulting neck weights to separate arm motion from neck motion and writes the final playback curves, idle weight shift, both local arm tracks and their bindings to `core/arms.bin`. Run the shoulder packer again whenever the input performance changes. The playback test exercises the compiled WebAssembly over the full take and checks camera stability, head scale, independent torso motion, blinks, speech, seeking and restoration of the live rig.
 
-## Preparing the private assets
+The packer also writes `core/enamel.bin` from the expression, occlusion and light curves in the v10 motion archive. The teeth use the 2048-pixel enamel, normal and detail maps. The playback check measures the separation at all 96 shoulder seam vertices across the take and checks the upper-arm span and compares projected shoulder heights at x = 40 and 680 against the 720 × 960 Unreal v10 frames, including the opening, turn, forward lean and ending.
 
-The public source branch excludes the generated `core/claudia.bin`, `studio/textures/*.avif`, and `studio/groom.bin`. The built WebAssembly module includes the geometry. Keep the output folder with the private assets.
+## Rebuilding the runtime assets
+
+The public branch contains the packed runtime assets. The rebuild steps below require the original production files, which are kept outside the repository. You can skip them when building and testing the viewer.
 
 To regenerate the pack, use the Claudia export workstation with NumPy, SciPy, Numba, Pillow with AVIF support and its local native face evaluator. The packer reads the assembled character and studio snapshot once. The browser does not need a native plugin, Unreal, or a model server.
 
 ```sh
 python3 studio/pack.py --work "$CLAUDIA/work" --base "$NEUTRAL_EXPORT" --runtime "$ASSEMBLED_SO" --micro "$SKIN_TEXTURES"
 python3 studio/pack_groom.py --work "$CLAUDIA/work"
+python3 -B -c 'import sys,json;sys.path.insert(0,"studio");import pack;print(json.dumps(pack.controls()))' | node studio/pack_idle.mjs "$GAUSSIAN_SKIN_SDK" v1.7.0
 ```
 
-- `--base` holds the matching neutral LOD0 `Face.json` and `Body.json` in world metres.
+- `--base` holds the matching neutral LOD0 `Face.json` and `Body.json` in world metres. Use the fixed-camera base with 1,636 shoulder vertices. The packer matches the body UVs and seam normals to this mesh in `core/shoulders.bin`.
+- `GAUSSIAN_SKIN_SDK` points to the local SDK checkout with its Three.js dependency installed. Node 24 reads the verified motion assets from the specified release to generate `studio/idle.bin`.
 - `--runtime` is the trusted local face evaluator with initialize, load_skin, meta, raw, and evaluate_skin entry points.
 - `--work` holds the gs175 rig package and blink exports, the studio165 normal, the corrected `studio174/Skin167_B6.png` base color, the assembled170 torso transform, the cycles171 UV, material and garment exports, and the Brows167C, Sweep164 and VellusFace curves. The packer only reads these files.
 - `--micro` contains the MetaHuman skin tiles `T_SkinMicro3_N.png` and `T_skinMicro3_CAV.png` exported at the native 1024 × 1024 resolution. An underscore and export hash before the extension are also accepted.
 
-The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 62 named facial channels as sparse offsets. Eight channels move the eyelids with the gaze. The live guide and audio controls operate on that linear blend. Nonlinear corrective shapes from combined MetaHuman expressions can look different. The default camera matches the opening frame of Studio v10. The key light and shadow projection follow the camera, with spherical harmonic fill approximating the studio bounce.
+The packer checks native neutral and independent blink poses against the exported meshes. It converts the original face topology into Super Real's millimetre space, binds brows and lashes to moving skin edges, and writes 62 named facial channels as sparse offsets. Eight channels move the eyelids with the gaze. The idle guide and expressions operate on that linear blend. Nonlinear corrective shapes from combined MetaHuman expressions can look different. The performance build places the live rig at the opening spine, neck and head transforms. The same camera covers idle, interaction and the entire take. The studio flash and shadow projection stay fixed when the viewer orbits the camera.
 
 The studio packer fills Claudia's screen-left cheek hollow to the depth of the opposite cheek in the neutral mesh. It carries the fine facial hairs with the surface and rebuilds the skin normals and ambient occlusion. Rebuild `core/claudia.bin` to apply the adjustment to both live and recorded poses. Existing motion and texture packs still work.
 
@@ -69,20 +156,20 @@ The WebAssembly test checks the draw ranges, finite vertex and strand data, inde
 
 ## Eyes
 
-The studio eye atlas uses the original `cycles171/T_Iris_B_M.png` fibre mask and `cycles171/T_EyeSclera_D.png` sclera. The fourth tile stores both eyelids from the 2048-pixel `studio174` textures `Skin163.png`, `Skin167_B2.png`, `Skin167_B4.png` and `Skin167_B6.png`. The two lids blend through these levels independently. Rebuild both the private geometry and texture packs when upgrading to the v10 eye shaders. The iris, pupil and flash reflection follow the cornea in real time. Off-axis refraction and soft shadows are approximations.
+The studio eye atlas uses the original `cycles171/T_Iris_B_M.png` fibre mask and `cycles171/T_EyeSclera_D.png` sclera. The fourth tile stores both eyelids from the 2048-pixel `studio174` textures `Skin163.png`, `Skin167_B2.png`, `Skin167_B4.png` and `Skin167_B6.png`. The two lids blend through these levels independently. Rebuild both the geometry and texture packs when upgrading to the v10 eye shaders. The iris, pupil and flash reflection follow the cornea in real time. Off-axis refraction and soft shadows are approximations.
 
 The lid occlusion and tear film follow the original animated meshes. The inner corner samples its rest position and the lower waterline uses the artist's U coordinate. Their highlights fade with each lid independently. Studio lashes draw over this film, with a soft contact shadow at the roots.
 
 ## Skin and hair rendering
 
-The Lip174 atlas repairs the transition from the philtrum to the upper lip. The packer applies the lip color once in linear light and feathers it into the skin. Rebuild the private texture pack and site together when upgrading from the older studio167 atlas. The shader uses the lip mask for surface relief only.
+The Lip174 atlas repairs the transition from the philtrum to the upper lip. The packer applies the lip color once in linear light and feathers it into the skin. Rebuild the texture pack and site together when upgrading from the older studio167 atlas. The shader uses the lip mask for surface relief only.
 
 Both builds retain the 2048 × 2048 studio base color and the 1024 × 1024 face normal. The shader adds high-frequency relief using the tiled micro normal, cavity and ridge channels and a UV-anchored pore profile. Its gradient affects both lobes of the skin reflection. This is shading detail, so pores do not displace the mesh silhouette. The studio skin pass reuses the texture binding left free by the procedural shirt.
 
-Short, tapered facial hairs use the existing rigid skin-edge binding. The packer combines the original face groom down to the chin with a repeatable area-weighted sample of shorter cheek and nose hairs. The browser applies strand coverage to the scattered skin light after diffusion to keep the fine edges sharp. Turning off scalp hair leaves this layer visible.
+Claudia’s shoulders use the body diffuse texture from UDIM 1002 with fine surface relief. The neck uses the original face UVs. Eyebrows retain their skin attachments and have individual curvature, pigment, taper and highlights.
 
-The optional groom packer reads `Claudia.bin` from the studio working directory and the neutral `Star.json` and `Pin.json` from `gs175/meshes/neutral`. It selects a repeatable subset of the 98,760 curves, keeping extra detail in the copper streak and bangs. It builds an inset surface from fibre density at the back and sides to prevent gaps at lower strand counts.
+Short, tapered facial hairs use the existing rigid skin-edge binding. The packer combines the original face groom down to the chin with a repeatable area-weighted sample of shorter cheek and nose hairs. The browser applies strand coverage to the scattered skin light after diffusion to keep the fine edges sharp. The build without scalp hair also includes this layer.
 
-WebGPU renders the main ribbons with depth writes, then blends the fine hairs with subpixel coverage. A smaller set casts shadows. The full and light modes share one GPU buffer. Switching to Light reduces draw work while keeping the same download size. The packed cut adds about 10 MB at the default settings.
+The groom packer reads `work/ClaudiaCrown183.curves`, the point and width stream used to write the Groom F Alembic. It applies the opening transform from `code/portrait-F.json` and packs the six-point clip and backing from `gs175/meshes/neutral`. All 91,461 short strands keep 39 points each. The 7,299 original flyaways and 426 extra strands around the sides, crown and back each use 150 points. Both modes use the same 57 MB GPU buffer and the source strand widths. WebGPU blends fine hairs over a depth-writing core and uses a subset for shadows.
 
-Buffer 8 supplies a 96-byte uniform containing the live head transform and two damped offsets. The shader blends these across the lower locks. The roots and clip follow the skull directly. Tip motion approximates inertia and has no strand-to-strand or shoulder collision solver.
+The portrait uses the two-link hanging hair solver from Claudia Studio. It groups the full bob into 192 guide slots by angle, root height and cut height. The solver runs in metres with a 3.35 Hz response and a 31 mm displacement limit. The long locks are extended by up to 16 mm in the rest groom, with the largest adjustment at the sides. The tangent is rebuilt before packing. The two links respond independently to world gravity as the skull tilts. The groom shader bends each lock and updates its tangent using the same guide in the shadow and colour passes. The roots and clip follow the skull. Strand and shoulder collisions are not simulated.

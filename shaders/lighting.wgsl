@@ -78,3 +78,28 @@ fn background_uv(d: vec3f) -> vec2f {
   let side = d.x / max(length(d.xz), 1e-5);
   return vec2f(0.5 + (atan2(d.x, -d.z) + 0.5 * side) * 0.15915494, 0.5 - 0.625 * d.y / (abs(d.y) + 0.25));
 }
+
+// Shared by the studio background pass and the unfiltered backdrop in
+// the DOF composite. Both evaluate the same flash shadow at this pixel.
+fn studio_wall(pixel: vec2f, direction: vec3f) -> vec3f {
+  let ray = normalize(direction);
+  let vignette = dot(pixel * frame.viewport.zw - .5, pixel * frame.viewport.zw - .5);
+  var wall = vec3f(.426, .458, .497) * (1.0 - .14 * vignette);
+  if (ray.z < -.1 && frame.camera.z > -439.) {
+    let pos = frame.camera.xyz + ray * ((-439. - frame.camera.z) / ray.z);
+    let uv = (frame.sun_view_proj * vec4f(pos, 1.)).xy * vec2f(.5, -.5) + .5;
+    let edge = max(abs(uv.x - .5), abs(uv.y - .5));
+    var shadow = 0.;
+    if (edge < .53) {
+      // Soft-edged rectangular flash. A value of 1 in the cleared map means air.
+      let rotation = 6.283 * fract(52.982 * fract(dot(pixel,vec2f(.06711056,.00583715))));
+      for (var k = 0u; k < 24u; k++) {
+        let a = 2.399963 * f32(k) + rotation;
+        let sample_uv = uv + vec2f(cos(a),sin(a)) * sqrt(f32(k) + .5) * vec2f(.008,.0055);
+        shadow += 1. - textureSampleCompareLevel(shadow_map, shadow_samp, sample_uv, .99999);
+      }
+    }
+    wall *= 1. - shadow * (.85/24.) * smoothstep(.53,.45,edge) * vec3f(.96,1.,1.07);
+  }
+  return wall;
+}

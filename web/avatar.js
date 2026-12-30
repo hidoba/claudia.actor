@@ -15,9 +15,88 @@ const MATERIALS = [['skin', 'fs'], ['eye', 'fs'], ['eye', 'fs_tear'], ['mouth', 
 const LIT = ['background', 'skin', 'eye', 'mouth', 'clothes', 'hair']; // files that also use lighting.wgsl
 const SHADERS = ['shadow', ...LIT, 'sss', 'post'];
 const withGroom = document.documentElement.hasAttribute('data-groom');
-if (withGroom) SHADERS.push('groom');
+if (withGroom) SHADERS.push('groom','groom_depth','velocity','shutter','lens');
+let blur = true;
+export const lensSettings = { mode:'poisson', aperture:4 };
+export function motionBlur(enabled) { blur = enabled; }
 const studio = document.documentElement.dataset.portrait === 'claudia';
-const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [8, 'enamel', '-srgb'],
+// The live studio opens once. Wait for the first frame to finish so
+// downloads and shader compilation never consume the lighting cue.
+let opening = studio && withGroom && document.documentElement.hasAttribute('data-performance')
+  && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+let lightsAt;
+function ramp(t, start, end) {
+  const x = Math.max(0, Math.min(1, (t-start)/(end-start)));
+  return x*x*(3-2*x);
+}
+
+// A broad side light with a soft terminator. Expand .15 + .46*N.L +
+// .38*(N.L)^2 in the same nine irradiance coefficients as sh_light.
+// This keeps the light attached to the studio as the head moves.
+function sideLight(x,y,z,color) {
+  const q = .38;
+  const basis = [.15+q/3,.46*y,.46*z,.46*x,2*q*x*y,2*q*y*z,
+    q*(3*z*z-1)/6,2*q*x*z,q*(x*x-y*y)/2];
+  return basis.flatMap(weight=>color.map(channel=>channel*weight));
+}
+const leftLight = sideLight(-.96,.21,-.185,[.79,1.15,1.76]);
+const rightLight = sideLight(.94,.33,-.085,[1.50,.98,.64]);
+function openingLights(out, frame, t) {
+  out.set(frame);
+  const left = ramp(t,95,315)*(1-ramp(t,780,1210));
+  const right = ramp(t,440,630)*(1-ramp(t,870,1370));
+  const key = ramp(t,845,1080);
+  const fill = .02 + .98*ramp(t,960,1480);
+  // Expose the backdrop first, then power up the metered front lamp
+  // and the warm room bounce. The original lighting takes over at 1.48s.
+  out[100] *= .004 + .236*ramp(t,25,320) + .76*ramp(t,825,1120);
+  out[91] *= .002 + .998*key;
+  for (let i=0;i<3;i++) out[40+i] *= .015 + .985*key;
+  for (let band=0;band<9;band++) {
+    // The W slots also drive blinking, gaze and flash distance.
+    for (let c=0;c<3;c++) {
+      const i = 64 + 4*band + c, j = 3*band + c;
+      out[i] = fill*frame[i] + left*leftLight[j] + right*rightLight[j];
+    }
+  }
+  return out;
+}
+
+const loading = studio ? document.querySelector('#loading') : null;
+// Report bytes for the large binary files. Textures decode in parallel
+// in workers, and GPU setup has no measurable percentage.
+// Pages splits the groom at deploy time. Local builds use one file.
+// Promise.all keeps the original byte order even if parts arrive out of order.
+const partCount = Number(document.documentElement.dataset.groomParts || 0);
+const groomFiles = partCount ? Array.from({length:partCount}, (_,i) => `groom-${i}.bin`) : ['groom.bin'];
+const files = new Set(['avatar.wasm', 'idle.bin', ...(withGroom ? groomFiles : [])]);
+async function loadGroom() {
+  const parts = await Promise.all(groomFiles.map(load));
+  return parts.length === 1 ? parts[0] : new Blob(parts);
+}
+let received = 0, expected = 0, headers = 0, completed = 0, lastProgress = -Infinity;
+const mb = n => (n / 1e6).toFixed(1);
+function downloaded(count) {
+  received += count;
+  const now = performance.now();
+  if (now - lastProgress < 50 && received !== expected) return;
+  lastProgress = now;
+  if (headers === files.size && expected >= received) {
+    loading.update(`Model and motion · ${mb(received)} of ${mb(expected)} MB`, received / expected);
+  } else {
+    loading.update(`Downloading · ${mb(received)} MB`);
+  }
+}
+// Start the guide, curves and soundtrack together. The complete performance
+// is embedded in avatar.wasm and the first frame waits for the idle curves.
+const idleReady = studio && Promise.all([import('./idle.js'), load('idle.bin')])
+  .then(async ([m,blob]) => m.idleSampler(await blob.arrayBuffer()))
+  .catch(error => error);
+export const studioAudio = document.documentElement.hasAttribute('data-performance')
+  && load('performance.wav').catch(() => null);
+let idleSampler;
+let idleTime = 0;
+const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'dental', ''], [8, 'enamel', '-srgb'], [11, 'body', '-srgb'],
   [9, 'skin-micro', ''], [10, 'eye', '-srgb']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
   [8, 'clothes-albedo', '-srgb'], [9, 'clothes-detail', ''], [10, 'eye', '-srgb']];
 
@@ -45,7 +124,27 @@ let bytes = 0;
 async function load(name) {
   const response = await fetch(name);
   if (!response.ok) throw Error(`${name}: HTTP ${response.status}`);
-  const blob = await response.blob();
+  let blob;
+  if (loading && files.has(name) && completed < files.size) {
+    const size = Number(response.headers.get('Content-Length'));
+    if (size > 0 && !response.headers.get('Content-Encoding')) {
+      expected += size;
+      headers++;
+    }
+    if (response.body && typeof TransformStream !== 'undefined') {
+      const progress = new TransformStream({
+        transform(chunk, controller) {
+          downloaded(chunk.byteLength);
+          controller.enqueue(chunk);
+        },
+      });
+      blob = await new Response(response.body.pipeThrough(progress)).blob();
+    } else {
+      blob = await response.blob();
+      downloaded(blob.size);
+    }
+    if (++completed === files.size) loading.update('Preparing textures and lighting…');
+  } else blob = await response.blob();
   bytes += blob.size;
   return blob;
 }
@@ -58,25 +157,28 @@ const inWorker = (job, input) => new Promise((resolve, reject) => {
   worker.postMessage({ job, input });
 });
 async function decode(name) {
-  const { bitmap, size } = await inWorker('image', new URL(name, import.meta.url).href);
+  const { bitmap, size } = await inWorker('image', new URL(name, import.meta.url).href)
+    .catch(error => { throw Error(`${name} · ${error.message}`); });
   bytes += size;
   return bitmap;
 }
 
 // Creates everything that lives on the GPU. Returns draw(), which renders one frame at the canvas size.
 async function createRenderer() {
-  const images = TEXTURES.map(([, name, encoding]) => Promise.all((encoding ? [''] : ['-x', '-y', '-z', '-w'])
-    .map(plane => decode(`textures/${name}${plane}.avif`))));
-  const booting = core ?? boot();
-  const cut = withGroom ? Promise.all([import('./groom.js'), load('groom.bin')]) : undefined;
-  const text = async name => [name, await (await load(`shaders/${name}.wgsl`)).text()];
-  const fetched = Promise.all(['common', 'lighting', ...SHADERS].map(text));
-
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) throw Error('no GPU is available');
+  if (!adapter) throw Error('WebGPU could not access the GPU. Check browser hardware acceleration and retry.');
   const device = await adapter.requestDevice();
   const { queue } = device;
   device.lost.then(start);
+
+  const images = TEXTURES.map(([, name, encoding]) => Promise.all((encoding ? [''] : ['-x', '-y', '-z', '-w'])
+    .map(plane => decode(`textures/${name}${plane}.avif`))));
+  const booting = core ?? boot();
+  const cut = withGroom ? Promise.all([import('./groom.js'), loadGroom()]) : undefined;
+  // Surface failures even while the renderer is still waiting for shader sources.
+  Promise.all([...images, booting, cut]).catch(error => loading?.fail(error));
+  const text = async name => [name, await (await load(`shaders/${name}.wgsl`)).text()];
+  const fetched = Promise.all(['common', 'lighting', ...SHADERS].map(text));
 
   const { VERTEX, FRAGMENT } = GPUShaderStage;
   const { TEXTURE_BINDING, RENDER_ATTACHMENT, COPY_DST } = GPUTextureUsage;
@@ -86,6 +188,9 @@ async function createRenderer() {
   const shadowLayout = [uniform];
   const sceneLayout = [uniform, sampler(1, 'filtering'), sampler(2, 'comparison'), image(3, 'depth'),
     { binding: 7, visibility: VERTEX, buffer: { type: 'read-only-storage' } }, ...TEXTURES.map(([binding]) => image(binding))];
+  // WGSL checks resources before specializing STUDIO. Supply the same
+  // layout for the original portrait without loading a second skin map.
+  if (!studio) sceneLayout.push(image(11));
   const pairLayout = [image(0), image(1)];
   const fillLayout = [image(0), image(1), image(2), image(3)];
   const bind = (entries, ...resources) => device.createBindGroup({ layout: device.createBindGroupLayout({ entries }),
@@ -93,9 +198,13 @@ async function createRenderer() {
 
   // Pipelines
   const sources = Object.fromEntries(await fetched);
+  if (withGroom) {
+    sources.shutter = sources.post + '\n' + sources.shutter;
+    sources.lens = sources.lighting + sources.shutter + '\n' + sources.lens;
+  }
   const pipeline = ({ file, ...rest }) => {
     const code = file === 'fill' ? FILL_SHADER : sources.common + (LIT.includes(file) ? sources.lighting : '') + sources[file];
-    const constants = studio && ['skin', 'eye', 'hair', 'sss', 'post'].includes(file) ? { STUDIO: 1 } : undefined;
+    const constants = studio && ['skin', 'eye', 'hair', 'sss', 'post', 'shutter', 'lens'].includes(file) ? { STUDIO: 1 } : undefined;
     const description = { label: `${file} ${rest.entry ?? 'vs'}`, code, constants, ...rest };
     inWorker('pipeline', description).catch(() => {}); // compile() reports the error
     return compile(device, description);
@@ -113,6 +222,7 @@ async function createRenderer() {
   const fibre = studio ? { format: HDR, blend: { color: over, alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' } } } : blended;
   const tear = { targets: [studio ? fibre : { format: HDR, blend: { color: over, alpha: over } }, blended],
     depthStencil: { ...depthStencil, depthWriteEnabled: false } };
+  const canvasFormat = studio ? navigator.gpu.getPreferredCanvasFormat() : 'bgra8unorm';
   const screen = { layouts: [sceneLayout, pairLayout], targets: [{ format: HDR }] };
   const compiled = Promise.all([
     pipeline({ file: 'shadow', layouts: [shadowLayout], buffers: [vertexStream], depthStencil }),
@@ -121,7 +231,7 @@ async function createRenderer() {
       depthStencil: { ...depthStencil, depthWriteEnabled: false } }),
     pipeline({ ...screen, file: 'sss', entry: 'fs_h' }),
     pipeline({ ...screen, file: 'sss', entry: 'fs_v' }),
-    pipeline({ ...screen, file: 'post', entry: 'fs', targets: [{ format: 'bgra8unorm' }] }),
+    pipeline({ ...screen, file: 'post', entry: 'fs', targets: [{ format: canvasFormat }] }),
     ...MATERIALS.map(([file, entry], material) => pipeline({ ...scene, file, entry, buffers: [vertexStream, staticStream],
       ...material === TEAR && tear })),
   ]);
@@ -164,11 +274,13 @@ async function createRenderer() {
   });
 
   // Buffers. The core never moves its own, so WASM memory is uploaded as it is.
+  const surfaces = Promise.all([Promise.all(textures), compiled]);
+  surfaces.catch(error => loading?.fail(error));
   core = await booting;
   const { memory, avatar_buffer, avatar_buffer_len } = core;
   const buffer = (kind, usage) => device.createBuffer({ size: avatar_buffer_len(kind), usage: usage | GPUBufferUsage.COPY_DST });
   const frame = buffer(FRAME, GPUBufferUsage.UNIFORM);
-  const vertices = buffer(VERTICES, GPUBufferUsage.VERTEX);
+  const vertices = buffer(VERTICES, GPUBufferUsage.VERTEX | (withGroom ? GPUBufferUsage.COPY_SRC : 0));
   const statics = buffer(STATICS, GPUBufferUsage.VERTEX);
   const indices = buffer(INDICES, GPUBufferUsage.INDEX);
   const strands = buffer(STRANDS, GPUBufferUsage.STORAGE);
@@ -184,15 +296,20 @@ async function createRenderer() {
     mipmapFilter: 'linear', maxAnisotropy: 8 });
   const comparison = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
   const groomReady = cut?.then(([{ createGroom }, packet]) =>
-    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
-  const [views, [shadowPipeline, background, hair, blurAcross, blurDown, post, ...materials], groom] =
-    await Promise.all([Promise.all(textures), compiled, groomReady]);
-  for (const worker of workers.splice(0)) worker.terminate();
+    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
+  const [[views, [shadowPipeline, background, hair, blurAcross, blurDown, post, ...materials]], groom] =
+    await Promise.all([surfaces, groomReady]);
+  loading?.update('Setting up the renderer…');
   const byBinding = [{ buffer: frame }, anisotropic, comparison, shadowMap];
   byBinding[7] = { buffer: strands };
   TEXTURES.forEach(([binding], i) => { byBinding[binding] = views[i]; });
+  if (!studio) byBinding[11] = byBinding[4];
   const shadowBindings = bind(shadowLayout, { buffer: frame });
   const sceneBindings = bind(sceneLayout, ...byBinding);
+  // Screen-space taps must stop at the edge, including the first pixel
+  // of a close-up. The repeating material sampler wraps into the shirt.
+  byBinding[1] = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' });
+  const screenBindings = bind(sceneLayout, ...byBinding);
 
   // Passes
   const opaque = [], tears = [];
@@ -215,13 +332,17 @@ async function createRenderer() {
     drawParts(pass, shadows);
     groom?.shadow(pass);
   };
-  const drawScene = pass => {
+  const drawScene = (pass, subjectOnly) => {
     pass.setBindGroup(0, sceneBindings);
     pass.setVertexBuffer(0, vertices);
     pass.setVertexBuffer(1, statics);
     pass.setIndexBuffer(indices, 'uint32');
-    pass.setPipeline(background);
-    pass.draw(3);
+    // With DOF the clear, transparent samples belong to the matte.
+    // The final lens pass evaluates the wall once, behind that matte.
+    if (!subjectOnly) {
+      pass.setPipeline(background);
+      pass.draw(3);
+    }
     drawParts(pass, opaque);
     // The studio lid shadow must stay behind the lashes. Blending it
     // over a hair would restore the scattered light under the strand.
@@ -233,17 +354,17 @@ async function createRenderer() {
   };
   const drawScreen = (pipeline, pair) => pass => {
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0, sceneBindings);
+    pass.setBindGroup(0, screenBindings);
     pass.setBindGroup(1, pair);
     pass.draw(3);
   };
 
   const context = canvas.getContext('webgpu');
-  context.configure({ device, format: 'bgra8unorm', alphaMode: 'opaque' });
+  context.configure({ device, format: canvasFormat, alphaMode: 'opaque' });
   const depthAttachment = (view, depthStoreOp) => ({ view, depthStoreOp, depthLoadOp: 'clear', depthClearValue: 1 });
-  let targets = [], passes, output, width, height;
-  const resize = () => {
-    ({ width, height } = canvas);
+  let targets = [], passes, output, width, height, postInputs, compositeTargets;
+  const resize = (size = canvas) => {
+    ({ width, height } = size);
     for (const target of targets) target.destroy();
     targets = [];
     const target = (format, usage, sampleCount) => {
@@ -251,20 +372,28 @@ async function createRenderer() {
       targets.push(texture);
       return texture.createView();
     };
-    // Multisampled targets never leave tile memory where the browser supports that.
+    // The full-resolution hair pass can load the opaque scene depth. Other
+    // multisampled targets need no storage beyond the current pass.
     const multisampled = format => target(format, GPUTextureUsage.TRANSIENT_ATTACHMENT ?? 0, SAMPLES);
     const resolved = () => target(HDR, TEXTURE_BINDING);
     const [color, skin, across] = [resolved(), resolved(), resolved()];
     const resolve = resolveTarget => ({ view: multisampled(HDR), resolveTarget, loadOp: 'clear', storeOp: 'discard' });
     const store = view => ({ view, loadOp: 'clear', storeOp: 'store' });
     output = store();
+    postInputs = bind(pairLayout, color, skin);
+    if (groom) compositeTargets = { label: 'Scalp composite', colorAttachments:
+      [color, skin].map(view => ({ view, loadOp: 'load', storeOp: 'store' })) };
+    motion?.resize(width,height,targets,color,skin);
+    const sceneColor = resolve(color);
+    const depth = depthAttachment(groom ? target('depth32float',TEXTURE_BINDING,SAMPLES) : multisampled('depth32float'), 'discard');
+    groom?.setScene(width,height,sceneColor.view,depth);
+    lens?.resize(across,depth.view,color,skin);
     passes = [
       [{ colorAttachments: [], depthStencilAttachment: depthAttachment(shadowMap, 'store') }, drawShadow],
-      [{ colorAttachments: [resolve(color), resolve(skin)],
-        depthStencilAttachment: depthAttachment(multisampled('depth32float'), 'discard') }, drawScene],
+      [{ colorAttachments: [sceneColor, resolve(skin)], depthStencilAttachment: depth }, drawScene],
       [{ colorAttachments: [store(across)] }, drawScreen(blurAcross, bind(pairLayout, color, skin))],
       [{ colorAttachments: [store(skin)] }, drawScreen(blurDown, bind(pairLayout, color, across))],
-      [{ colorAttachments: [output] }, drawScreen(post, bind(pairLayout, color, skin))],
+      [{ colorAttachments: [output] }, drawScreen(post, postInputs)],
     ];
   };
 
@@ -272,22 +401,85 @@ async function createRenderer() {
   // The spare w before frame.params is sh[8].w in common.wgsl. The
   // studio cut and its indirect shadow switch on and off together.
   const uniforms = groom && new Float32Array(memory.buffer, avatar_buffer(FRAME), avatar_buffer_len(FRAME) / 4);
-  const draw = () => {
-    if (canvas.width !== width || canvas.height !== height) resize();
-    if (groom) uniforms[uniforms.length - 5] = Number(groom.visible);
-    upload(frame, FRAME);
+  const cueFrame = opening ? new Float32Array(uniforms.length) : null;
+  const cutPose = groom && new Float32Array(memory.buffer, avatar_buffer(GROOM), avatar_buffer_len(GROOM) / 4);
+  let lens;
+  let motion;
+  if (groom) {
+    try {
+      const { createMotion } = await import('./motion.js');
+      motion = await createMotion({device, pipeline, bind, buffer, shaderLayout:shadowLayout, screen, canvasFormat, attribute,
+        frame, vertices, indices, parts:opaque, input, uniforms, cutPose, vertexKind:VERTICES, enabled:()=>blur});
+    } catch (error) {
+      console.warn('Motion blur unavailable',error);
+    }
+    document.documentElement.toggleAttribute('data-motion',!!motion);
+    try {
+      const { createLens } = await import('./lens.js');
+      lens = await createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input});
+    } catch (error) {
+      console.warn('Depth of field unavailable',error);
+    }
+    document.documentElement.toggleAttribute('data-lens',!!lens);
+  }
+  for (const worker of workers.splice(0)) worker.terminate();
+  const draw = (plate = null, now = performance.now()) => {
+    if (!plate && (canvas.width !== width || canvas.height !== height)) resize();
+    const focus = !!lens && !plate && lensSettings.mode !== 'off' && Math.max(width,height) > 1;
+    lens?.prepare(focus ? lensSettings.aperture : 0,now);
+    if (groom) uniforms[99] = 1;
+    // Keep the original WASM lights intact for playback and stills.
+    if (opening && !plate) {
+      const elapsed = lightsAt === undefined ? 0 : Math.max(0,now-lightsAt);
+      if (elapsed >= 1480 || input[12] > 0) opening = false;
+      else queue.writeBuffer(frame,0,openingLights(cueFrame,uniforms,elapsed));
+    }
+    if (!opening || plate) upload(frame, FRAME);
     upload(vertices, VERTICES);
     upload(strands, STRANDS);
-    if (groom) upload(groom.pose, GROOM);
-    output.view = context.getCurrentTexture().createView();
-    const encoder = device.createCommandEncoder();
-    for (let i = 0; i < passes.length; i++) {
-      const pass = encoder.beginRenderPass(passes[i][0]);
-      passes[i][1](pass);
-      pass.end();
+    if (groom) {
+      cutPose[19] = groom.prepare(width,height,plate,cutPose,focus);
+      upload(groom.pose, GROOM);
     }
+    output.view = plate?.view ?? context.getCurrentTexture().createView();
+    const encoder = device.createCommandEncoder();
+    const moving = motion?.prepare(encoder, plate, drawScreen);
+    for (let i = 0; i < passes.length; i++) {
+      let render = passes[i][1];
+      if (i === passes.length - 1) {
+        if (focus) {
+          // Save the unobstructed face and its depth before the groom
+          // can reuse the MSAA depth buffer. Blur both layers separately.
+          lens.body(encoder,drawScreen,postInputs,!!moving);
+          groom.renderLayer(encoder, sceneBindings, vertices, indices, opaque);
+          render = lens.render(encoder,drawScreen,!!moving,groom.lensInputs);
+        } else {
+          groom?.composite(encoder, compositeTargets, screenBindings);
+          if (moving) render = moving;
+        }
+      }
+      const pass = encoder.beginRenderPass(passes[i][0]);
+      render(pass,focus);
+      pass.end();
+      if (!focus && passes[i][1] === drawScene) groom?.renderLayer(encoder, sceneBindings, vertices, indices, opaque);
+    }
+    if (plate) encoder.copyTextureToBuffer({ texture: plate.texture }, plate.destination, [width, height]);
     commands[0] = encoder.finish();
     queue.submit(commands);
+  };
+  if (groom) draw.hairTiming = groom.timing;
+  if (groom) draw.capture = async () => {
+    const { expose } = await import('./portrait.js');
+    const raw = await pipeline({ ...screen, file: 'post', entry: 'fs' });
+    resize({ width: 900, height: 1200 });
+    const outputPass = passes.at(-1);
+    const display = outputPass[1];
+    outputPass[1] = drawScreen(raw, postInputs);
+    try {
+      return await expose(device, input, plate => { core.avatar_update(0); draw(plate); });
+    } finally {
+      outputPass[1] = display;
+    }
   };
   draw.done = () => queue.onSubmittedWorkDone();
   return draw;
@@ -296,15 +488,9 @@ async function createRenderer() {
 // The canvas has the full resolution of the display. Only when the GPU keeps missing the display's frame rate does it get smaller, and it
 // grows back as soon as the next size is expected to fit.
 const STEP = 0.85;
-// Studio playback defaults to one render pixel per display pixel. The
-// adaptive option still follows the upstream GPU budget when requested.
-let adaptive = !studio;
-export function setAdaptive(value) {
-  adaptive = value;
-  scale = 1;
-  samples = 0;
-  gpuTime = Infinity;
-}
+// Full-canvas scaling belongs only to the original character. Claudia
+// adapts the scalp buffer independently of the face and the canvas.
+const adaptive = !studio;
 let pace = 1000 / 60, interval = pace, scale = 1, gpuTime = Infinity, samples = 0, submitted = 0, measuring = false, frames = 0;
 function measured() {
   measuring = false;
@@ -334,6 +520,10 @@ export function turnTo(yaw, pitch, zoom) {
   released = Infinity;
 }
 function steer(now, dt) {
+  if (studio) {
+    Object.assign(view, goal);
+    return;
+  }
   const held = pointers.size > 0;
   const rate = 1 - Math.exp(-dt * (held ? FOLLOW : GLIDE));
   if (!held && now - released > 2500 && goal.zoom < 1.2) {
@@ -357,9 +547,22 @@ let core;
 export let input; // buffer kind 6
 export let guide; // buffer kind 7: leads his head and face
 export const beforeFrame = new Set(); // functions to call before each update with its time, such as one that writes the guide
+export const afterFrame = new Set(); // notified when the GPU finishes a submitted frame
 let last = 0;
+let capturing = false;
+export async function renderPortrait() {
+  if (capturing || !draw?.capture || input[12]) throw Error('Stop playback before capturing Portrait F');
+  capturing = true;
+  try {
+    return await draw.capture();
+  } finally {
+    capturing = false;
+  }
+}
+
 export function frame(now) {
-  const elapsed = Math.max(1, now - last);
+  if (capturing) return;
+  const elapsed = studio && !last ? 1000 / 60 : Math.max(1, now - last);
   last = now;
   if (elapsed < 250) pace += (elapsed - pace) * 0.05; // longer means loading or a hidden tab
   interval = Math.min(interval, pace); // slow frames must not relax the budget
@@ -376,25 +579,38 @@ export function frame(now) {
   if (canvas.width !== input[0]) canvas.width = input[0];
   if (canvas.height !== input[1]) canvas.height = input[1];
   for (const prepare of beforeFrame) prepare(now);
+  if (idleSampler && input[9] === 3 && input[12] < 1) {
+    idleTime += Math.min(elapsed, 100) / 1000;
+    idleSampler(idleTime, guide, input, !pointers.size);
+  }
   core.avatar_update(elapsed / 1000);
   const start = performance.now();
-  draw();
+  draw(null,now);
   if (!adaptive || measuring || ++frames % 8) return;
   measuring = true;
   submitted = start;
   draw.done().then(measured);
 }
-// A busy GPU would let more and more frames wait, and he would move long after his voice. So none is added while three wait, unless they
-// are fresh: then the GPU keeps up and only takes a while to answer.
+// Keep at most one studio frame waiting behind the one being rendered.
+// Allowing a burst until the oldest frame ages out leaves gaps in the pose
+// timestamps when the queue drains. Sample the latest time on the next tick.
 const started = []; // when each unfinished frame was
 export let drawing = 0; // milliseconds until a frame is finished, on average
 function loop(now) {
   requestAnimationFrame(loop);
-  if (!draw || started.length > 2 && performance.now() - started[0] > 90) return;
+  if (capturing || !draw) return;
+  if (studio ? started.length >= 2 : started.length > 2 && performance.now() - started[0] > 90) return;
   const start = performance.now();
   frame(now);
   started.push(start);
-  draw.done().finally(() => { drawing += (performance.now() - started.shift() - drawing) * 0.1; });
+  const hairTiming = draw.hairTiming;
+  draw.done().finally(() => {
+    const end = performance.now();
+    const cost = end - started.shift();
+    drawing += (cost - drawing) * 0.1;
+    hairTiming?.(now, cost);
+    for (const notify of afterFrame) notify(end);
+  });
 }
 
 // Drag to orbit, wheel or pinch to zoom. The eyes follow the pointer.
@@ -406,6 +622,7 @@ const zoomBy = factor => { goal.zoom = Math.min(4, Math.max(studio ? .91 : .7, g
 canvas.onpointerdown = event => {
   canvas.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, event);
+  if (studio) { if (input) input[7] = 0; return; }
   view.yaw %= 2 * Math.PI; // so that the way back is never longer than a turn
   goal.yaw = view.yaw; // catches a gliding head
   goal.pitch = view.pitch;
@@ -414,7 +631,7 @@ canvas.onpointermove = event => {
   if (!input) return;
   input[5] = event.clientX / canvas.clientWidth * 2 - 1;
   input[6] = 1 - event.clientY / canvas.clientHeight * 2;
-  input[7] = 1;
+  input[7] = Number(!studio || (event.pointerType === 'mouse' && !event.buttons));
   const previous = pointers.get(event.pointerId);
   if (!previous) return;
   const before = pointers.size > 1 && spread();
@@ -423,11 +640,14 @@ canvas.onpointermove = event => {
   goal.yaw += (event.clientX - previous.clientX) * 0.005;
   goal.pitch = clampPitch(goal.pitch + (event.clientY - previous.clientY) * 0.005);
 };
-canvas.onpointerup = canvas.onpointercancel = event => {
+canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = event => {
+  if (!pointers.has(event.pointerId)) return;
   pointers.delete(event.pointerId);
-  released = last;
-  goal.yaw = view.yaw + speed.yaw / GLIDE;
-  goal.pitch = clampPitch(view.pitch + speed.pitch / GLIDE);
+  if (!studio) {
+    released = last;
+    goal.yaw = view.yaw + speed.yaw / GLIDE;
+    goal.pitch = clampPitch(view.pitch + speed.pitch / GLIDE);
+  }
   if (event.pointerType !== 'mouse') input[7] = 0;
 };
 canvas.onpointerleave = () => { if (input) input[7] = 0; };
@@ -480,7 +700,7 @@ export async function listen(button, lead) {
     button.disabled = false;
   }
 }
-button.onclick = async () => {
+if (button) button.onclick = async () => {
   const error = await listen(button, async (audio, sound) => {
     await audio.audioWorklet.addModule('mic.js');
     const node = new AudioWorkletNode(audio, 'mic');
@@ -497,6 +717,11 @@ async function boot() {
   memory.grow((started.byteLength - memory.buffer.byteLength) / 65536);
   new Uint8Array(memory.buffer).set(new Uint8Array(started));
   input = new Float32Array(memory.buffer, avatar_buffer(INPUT), avatar_buffer_len(INPUT) / 4);
+  if (studio) {
+    idleSampler = await idleReady;
+    if (idleSampler instanceof Error) throw idleSampler;
+    input[9] = 3;
+  }
   guide = new Float32Array(memory.buffer, avatar_buffer(GUIDE), avatar_buffer_len(GUIDE) / 4);
   return exports;
 }
@@ -504,27 +729,36 @@ async function boot() {
 // Runs at startup and again whenever the GPU device is lost.
 async function start() {
   draw = undefined;
-  const notice = document.querySelector('p');
+  const notice = document.querySelector('p[role=alert]');
   try {
+    loading?.update(core ? 'Reconnecting to the GPU…' : 'Starting WebGPU…');
     if (!isSecureContext) throw Error('WebGPU needs a secure page. Open this one over https or from localhost');
-    if (!navigator.gpu) throw Error('this browser has no WebGPU. Safari 26 and current versions of Chrome and Edge have it');
+    if (!navigator.gpu) throw Error('WebGPU is unavailable. Try a current browser with hardware acceleration enabled.');
     draw = await createRenderer();
+    loading?.update('Rendering the first frame…');
+    frame(performance.now());
+    await draw.done();
+    if (opening) lightsAt ??= performance.now();
+    canvas.classList.add('ready');
+    loading?.update(null);
   } catch (error) {
-    notice.textContent = `The avatar could not start: ${error.message}.`;
+    draw = undefined;
+    for (const worker of workers.splice(0)) worker.terminate();
+    canvas.classList.remove('ready');
+    if (loading) loading.fail(error);
+    else notice.textContent = `The avatar could not start: ${error.message}`;
     console.error(error);
   }
-  notice.hidden = !!draw;
-  button.parentElement.hidden = !draw || !navigator.mediaDevices;
-  if (!draw) return canvas.classList.remove('ready');
-  frame(performance.now());
-  await draw.done();
-  canvas.classList.add('ready');
+  notice.hidden = !!draw || !!loading;
+  if (button) button.parentElement.hidden = !draw || !navigator.mediaDevices;
 }
 await start();
 requestAnimationFrame(loop);
 if (draw) {
-  import('./talk.js');
-  if (navigator.mediaDevices) import('./follow.js');
+  if (!studio) {
+    import('./talk.js');
+    if (navigator.mediaDevices) import('./follow.js');
+  }
   console.info(`first frame after ${Math.round(performance.now())} ms, ${(bytes / 1e6).toFixed(1)} MB loaded`);
 }
 

@@ -18,6 +18,9 @@ pub const Frame = extern struct {
     gaze: [2][4]f32,
     sh: [9][4]f32,
     params: [4]f32,
+    smile: [4]f32,
+    eye_smile: [4]f32,
+    optics: [4]f32,
 };
 
 /// The facial movements of GNM Head, 0..1, in its order and under its names, which are those of OpenXR. "l" is his own left, x > 0.
@@ -53,6 +56,10 @@ pub const Guide = extern struct {
     shut: [2]f32 = @splat(0),
     /// In the order of Channel.
     weights: [@typeInfo(Channel).@"enum".field_names.len]f32 = @splat(0),
+    /// Studio idle breathing, pupil, tracked flag, four joints, two arms,
+    /// five mouth controls, rest-camera gaze, both clavicle angles, lip release,
+    /// then inward and upward travel for each mouth corner.
+    idle_detail: [if (studio) 53 else 0]f32 = @splat(0),
 };
 
 /// Offsets in mm for one channel, covering vertices first .. first + delta.len of its part.

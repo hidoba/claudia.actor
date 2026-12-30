@@ -19,7 +19,7 @@ fn subject_depth() -> f32 {
 }
 
 fn nearest() -> f32 {
-  if (STUDIO) { return subject_depth() - 115.; }
+  if (STUDIO) { return min(subject_depth() - 115., frame.optics.x); }
   return length(frame.camera.xyz + vec3f(0.0, 0.0, 78.0)) - 150.0;
 }
 
@@ -62,5 +62,35 @@ fn blur(p: vec2f, dir: vec2f) -> vec4f {
 // The second pass puts back the fine texture that skin.wgsl kept out of the blur, in scene.a on fully covered pixels.
 @fragment fn fs_v(@builtin(position) p: vec4f) -> @location(0) vec4f {
   let s = blur(p.xy, vec2f(0.0, 1.0));
-  return vec4f(s.rgb * select(1.0, textureLoad(scene, vec2i(p.xy), 0).a, s.a >= nearest()), s.a);
+  let gain = textureLoad(scene, vec2i(p.xy), 0).a;
+  let near = nearest();
+  if (STUDIO) {
+    return vec4f(s.rgb * mix(1., gain, smoothstep(near - 24., near, s.a)), s.a);
+  }
+  return vec4f(s.rgb * select(1., gain, s.a >= near), s.a);
+}
+
+override GROOM_FILTER: f32 = 0.;
+
+// Apply hair coverage to both resolved buffers after skin diffusion, including
+// partially covered silhouette pixels where the skin depth is discontinuous.
+@fragment fn fs_groom(@builtin(position) p: vec4f) -> SceneOut {
+  let edge = .5 / vec2f(textureDimensions(scene));
+  let uv = clamp(p.xy * frame.viewport.zw, edge, 1. - edge);
+  var c = textureSampleLevel(scene, samp, uv, 0.);
+  if (GROOM_FILTER > 0.) {
+    // Four bilinear taps form a small tent over the resolved strands.
+    // Filter coverage and premultiplied light together, before the face
+    // enters the composite. Limit the footprint as Auto lowers resolution.
+    let d = min(edge * 1.16, frame.viewport.zw * .72);
+    let a = clamp(uv - d, edge, 1. - edge);
+    let b = clamp(uv + d, edge, 1. - edge);
+    let tent = .25 * (textureSampleLevel(scene, samp, a, 0.) +
+                      textureSampleLevel(scene, samp, vec2f(a.x,b.y), 0.) +
+                      textureSampleLevel(scene, samp, vec2f(b.x,a.y), 0.) +
+                      textureSampleLevel(scene, samp, b, 0.));
+    let closeUp = smoothstep(4., 10., frame.params.y);
+    c = mix(c, tent, GROOM_FILTER * (1. - .55 * closeUp));
+  }
+  return SceneOut(c, vec4f(0., 0., 0., c.a));
 }

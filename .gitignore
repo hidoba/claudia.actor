@@ -1,10 +1,21 @@
 .zig-cache/
 zig-out/
 .DS_Store
+__pycache__/
 
-# Local build products from the Claudia studio exports
-/core/claudia.bin
-/studio/textures/
-/studio/groom.bin
-/core/performance.bin
-/studio/performance.wav
+# Keep local production inputs, captures and credentials out of the web fork.
+.env
+.env.*
+*.mp4
+*.mov
+*.mkv
+*.abc
+*.fbx
+*.blend
+*.uasset
+*.dna
+*.exr
+*.zip
+*.pem
+*.key
+.wrangler/

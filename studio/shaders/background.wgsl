@@ -13,24 +13,7 @@ struct Backdrop {
 }
 
 @fragment fn fs(in: Backdrop) -> SceneOut {
-  let ray = normalize(in.ray);
-  let vignette = dot(in.clip.xy * frame.viewport.zw - .5, in.clip.xy * frame.viewport.zw - .5);
-  var wall = vec3f(.426, .458, .497) * (1.0 - .14 * vignette);
-  if (ray.z < -.1 && frame.camera.z > -439.) {
-    let pos = frame.camera.xyz + ray * ((-439. - frame.camera.z) / ray.z);
-    let uv = (frame.sun_view_proj * vec4f(pos, 1.)).xy * vec2f(.5, -.5) + .5;
-    let edge = max(abs(uv.x - .5), abs(uv.y - .5));
-    var shadow = 0.;
-    if (edge < .53) {
-      // Soft-edged rectangular flash. A value of 1 in the cleared map means air.
-      let rotation = 6.283 * fract(52.982 * fract(dot(in.clip.xy,vec2f(.06711056,.00583715))));
-      for (var k = 0u; k < 24u; k++) {
-        let a = 2.399963 * f32(k) + rotation;
-        let sample_uv = uv + vec2f(cos(a),sin(a)) * sqrt(f32(k) + .5) * vec2f(.008,.0055);
-        shadow += 1. - textureSampleCompareLevel(shadow_map, shadow_samp, sample_uv, .99999);
-      }
-    }
-    wall *= 1. - shadow * (.85/24.) * smoothstep(.53,.45,edge) * vec3f(.96,1.,1.07);
-  }
-  return SceneOut(vec4f(wall,1.),vec4f(0.));
+  if (frame.sh[7].w >= 2.) { return SceneOut(vec4f(vec3f(frame.sh[7].w-2.),1.),vec4f(0.)); }
+  if (frame.sh[7].w > .5) { return SceneOut(vec4f(.41,.41,.41,1.),vec4f(0.)); }
+  return SceneOut(vec4f(studio_wall(in.clip.xy,in.ray),0.),vec4f(0.));
 }

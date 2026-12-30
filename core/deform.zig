@@ -101,15 +101,38 @@ pub const Deform = struct {
 
     /// `out` holds whole groups: the vertex count rounded up to `lanes`.
     pub fn run(self: *const Deform, pose: *const Pose, noalias out: []types.Vertex) void {
+        self.reset(self.posed);
+        self.apply(self.posed, pose, 1);
+        self.skin(pose, out);
+    }
+
+    /// The two banks share rest geometry but have different expression bases.
+    /// Mix their local displacements before applying one rigid skeleton.
+    pub fn blend(self: *const Deform, pose: *const Pose, other: *const Deform, live: *const Pose, live_weight: f32, out: []types.Vertex) void {
+        self.reset(self.posed);
+        self.apply(self.posed, pose, 1);
+        other.apply(self.posed, live, live_weight);
+        self.skin(pose, out);
+        // The live bank can also touch groups outside the captured basis.
+        other.reset(self.posed);
+    }
+
+    fn reset(self: *const Deform, dest: []Group) void {
         var from: usize = 0;
         for (self.touched) |range| {
-            @memcpy(self.posed[range.first..][0..range.len], self.rest[from..][0..range.len]);
+            @memcpy(dest[range.first..][0..range.len], self.rest[from..][0..range.len]);
             from += range.len;
         }
+    }
+
+    fn apply(self: *const Deform, dest: []Group, pose: *const Pose, gain: f32) void {
         for (self.channels, pose.weights) |runs, weight| {
             if (weight == 0) continue;
-            for (runs) |r| add(self.posed[r.first..][0..r.delta.len], r.delta, weight);
+            for (runs) |r| add(dest[r.first..][0..r.delta.len], r.delta, weight * gain);
         }
+    }
+
+    fn skin(self: *const Deform, pose: *const Pose, noalias out: []types.Vertex) void {
         const motion = Motion.init(pose);
         for (self.spans) |s| {
             const posed = self.posed[s.first..][0..s.len];
@@ -228,6 +251,26 @@ fn split(gpa: std.mem.Allocator, runs: *std.ArrayList(Run), first: u32, change: 
         @memset(touched[start..end], true);
         try runs.append(gpa, .{ .first = @intCast(start), .delta = delta });
         i = to - first;
+    }
+}
+
+/// Bake a correction into the neutral skin before either expression bank
+/// is built. Keep the original smoothing by adding only the normal change.
+pub fn applyRestShape(scratch: std.mem.Allocator, vertices: []types.Vertex, indices: []const u32, delta: []const [3]f32) !void {
+    const surface = try Surface.init(scratch, .{
+        .material = .skin,
+        .vertices = vertices,
+        .indices = indices,
+        .statics = &.{},
+        .head_weight = &.{},
+    });
+    for (vertices, surface.positions, delta) |*v, *p, d| {
+        v.pos = @as(Vec, v.pos) + @as(Vec, d);
+        p.* = v.pos;
+    }
+    surface.rebuild(surface.normals);
+    for (vertices, surface.normals, surface.rest_normals) |*v, n, rest| {
+        v.normal = @as(Vec, v.normal) + (n - rest);
     }
 }
 

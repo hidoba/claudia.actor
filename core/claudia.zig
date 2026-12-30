@@ -44,7 +44,28 @@ pub const Reader = struct {
                 s.uv[1] = v.pos[1];
             }
         }
+        if (material == .skin and statics[0].uv[0] < 0) {
+            const attrs = std.mem.bytesAsSlice([6]f32, @as([]const u8, @embedFile("shoulders.bin")));
+            if (count != attrs.len) return error.InvalidShoulders;
+            for (statics, vertices, attrs) |*s, *v, row| {
+                s.uv = row[0..2].*;
+                s.aux = 16 + row[2];
+                if (row[2] == 0) v.normal = row[3..6].*;
+            }
+        }
+        if (material == .skin or material == .shirt) {
+            for (vertices) |*v| {
+                const x = v.pos[0];
+                const t = std.math.clamp((@abs(x) - shoulder_start) / shoulder_span, 0, 1);
+                if (t <= 0) continue;
+                v.pos[0] = shoulderX(x);
+                // Inverse transpose of the local change in width.
+                v.normal[0] /= 1 - (6 * inset / shoulder_span) * t * (1 - t);
+                v.normal = camera.normalize(v.normal);
+            }
+        }
         for (indices, self.take(u16, indices.len)) |*idx, value| idx.* = value;
+        if (material == .skin and statics[0].uv[0] >= 0) try taperLowerLip(temp, vertices, statics, indices);
         for (shapes) |*m| {
             const name = std.mem.sliceTo(self.take(u8, 32), 0);
             const channel = std.meta.stringToEnum(types.Channel, name) orelse return error.UnknownChannel;
@@ -62,6 +83,68 @@ pub const Reader = struct {
     }
 };
 
+fn ramp(t: f32) f32 {
+    const x = std.math.clamp(t, 0, 1);
+    return x * x * (3 - 2 * x);
+}
+
+// Median silhouette error across the six full-width takes is about 5%.
+// Fit the shoulders in the bind pose, keeping the neck and collar fixed.
+const shoulder_start = 147.0;
+const shoulder_span = 53.0;
+const inset = 9.0;
+pub fn shoulderX(x: f32) f32 {
+    const t = std.math.clamp((@abs(x) - shoulder_start) / shoulder_span, 0, 1);
+    return x - std.math.copysign(inset * t * t * (3 - 2 * t), x);
+}
+
+// The dry lower lip narrows before it meets the chin. Work on the
+// neutral surface, leaving the contact line, corners and upper lip fixed.
+fn taperLowerLip(temp: Allocator, vertices: []types.Vertex, statics: []types.Static, indices: []const u32) !void {
+    var arena: std.heap.ArenaAllocator = .init(temp);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const delta = try scratch.alloc([3]f32, vertices.len);
+    for (vertices, statics, delta) |v, *s, *d| {
+        const u = s.uv[0] - 0.5;
+        const t = s.uv[1];
+        const side = @abs(u);
+        d.* = @splat(0);
+        if (side >= 0.115 or t <= 0.590 or t >= 0.651) continue;
+        const flank = ramp((side - 0.006) / 0.041) * ramp((0.115 - side) / 0.042);
+        const dry = ramp((t - 0.590) / 0.016) * ramp((0.651 - t) / 0.027);
+        const w = flank * dry;
+        // Narrow the rounded pad and taper the vermilion border into it.
+        // Its colour, fine normals and roughness share one material UV.
+        const inward = 0.045 * v.pos[0] * w;
+        d.* = .{ -inward, 0.21 * w, 0.55 * @abs(inward) };
+        s.uv[0] += 0.074 * u * w;
+        s.uv[1] += 0.0012 * w;
+    }
+    try @import("deform.zig").applyRestShape(scratch, vertices, indices, delta);
+}
+
+test "lower lip tapers on both sides without moving the seam or centre" {
+    const uvs = [_][2]f32{ .{ 0.44, 0.61 }, .{ 0.56, 0.61 }, .{ 0.50, 0.62 }, .{ 0.56, 0.59 }, .{ 0.55, 0.56 }, .{ 0.60, 0.67 } };
+    var vertices: [uvs.len]types.Vertex = undefined;
+    var statics: [uvs.len]types.Static = undefined;
+    for (uvs, &vertices, &statics) |uv, *v, *s| {
+        v.* = .{ .pos = .{ (uv[0] - 0.5) * 280, -uv[1] * 120, 0 }, .normal = .{ 0, 0, 1 } };
+        s.* = .{ .uv = uv, .ao = 1, .aux = 0 };
+    }
+    const rest = vertices;
+    try taperLowerLip(std.testing.allocator, &vertices, &statics, &.{ 0, 2, 1, 0, 1, 3 });
+    for (0..2) |i| {
+        try std.testing.expect(@abs(vertices[i].pos[0]) < @abs(rest[i].pos[0]));
+        try std.testing.expect(@abs(statics[i].uv[0] - 0.5) > @abs(uvs[i][0] - 0.5));
+    }
+    try std.testing.expectApproxEqAbs(-vertices[0].pos[0], vertices[1].pos[0], 0.0001);
+    for (2..uvs.len) |i| {
+        try std.testing.expectEqual(rest[i].pos, vertices[i].pos);
+        try std.testing.expectEqual(uvs[i], statics[i].uv);
+    }
+}
+
 const Portrait = struct { parts: []types.Part, lips: [2]u32, hair: hair.Hair };
 
 pub fn build(gpa: Allocator, temp: Allocator) !Portrait {
@@ -78,33 +161,15 @@ pub fn build(gpa: Allocator, temp: Allocator) !Portrait {
 
 const camera = @import("camera.zig");
 
-/// The scalp uses the same rigid transform as the face. Let the two sides
-/// of the bob trail that motion, with no simulation driven by the viewer.
+/// The studio hanging guides are integrated from this world transform and
+/// elapsed time. The fourth component of params holds the render scale.
 pub const GroomPose = struct {
-    uniform: [6][4]f32 = undefined,
-    ends: [2]camera.Vec = @splat(@splat(0)),
-    velocity: [2]camera.Vec = @splat(@splat(0)),
+    uniform: [6][4]f32 = @splat(@splat(0)),
 
     pub fn update(self: *GroomPose, head: camera.Affine, dt: f32) void {
         inline for (.{ head.x, head.y, head.z, head.t }, 0..) |v, i| {
             self.uniform[i] = .{ v[0], v[1], v[2], if (i == 3) 1 else 0 };
         }
-        // Closed-form damped spring with a short, bounded follow-through.
-        const omega: f32 = 19;
-        const decay = @exp(-omega * dt);
-        for (&self.ends, &self.velocity, 0..) |*end, *speed, i| {
-            const anchor = head.apply(.{ if (i == 0) -83 else 83, -100, -87 });
-            if (dt == 0) {
-                end.* = anchor;
-                speed.* = @splat(0);
-            }
-            const d = end.* - anchor;
-            const a = speed.* + camera.scale(d, omega);
-            end.* = anchor + camera.scale(d + camera.scale(a, dt), decay);
-            speed.* = camera.scale(speed.* - camera.scale(a, omega * dt), decay);
-            const delta = end.* - anchor;
-            const drift = camera.scale(delta, 0.53 / @sqrt(1 + camera.dot(delta, delta) / 225));
-            self.uniform[4 + i] = .{ drift[0], drift[1] * 0.38, drift[2], 0 };
-        }
+        self.uniform[4][0] = dt;
     }
 };

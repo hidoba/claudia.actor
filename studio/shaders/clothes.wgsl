@@ -17,11 +17,16 @@ fn cotton(in: Cloth) -> SceneOut {
   let edge = in.weave.z;
   let thread = (in.weave.x + .28*sin(.08*in.weave.y)) * 2.65;
   let relief = sin(thread) * (1.-smoothstep(1.6,3.8,fwidth(thread))) * (1.-.85*edge);
-  let hem = mix(1.,1.+.037*sin(3.2*in.weave.y+2.*abs(in.weave.x)),edge);
+  let strap = smoothstep(56.,68.,abs(in.weave.x));
+  let rib = mix(cos(3.62*in.weave.x), sin(2.95*in.weave.y+.41*abs(in.weave.x)), strap);
+  let hem = 1.+mix(.026,.11,strap)*edge*rib;
   let color = hem * mix(vec3f(.616,.747,.912),vec3f(.75,.81,.875),edge) * (1.+.095*relief);
-  let key = sun_shadow(in.pos,ng) * saturate(.28+.72*dot(ng,frame.sun_dir.xyz));
+  let lamp = key_at(in.pos);
+  let key = lamp.gain * sun_shadow(in.pos,ng) * saturate(.28+.72*dot(ng,lamp.direction));
   let light = ambient(ng) + key * frame.sun_color.rgb;
-  return SceneOut(vec4f(color*light,1.),vec4f(0.));
+  let shoulder = smoothstep(-240.,-139.,in.pos.y);
+  let indirect = vec3f(.994,.893,.807) * (1.-.59*shoulder);
+  return SceneOut(vec4f(color*light*select(vec3f(1.),indirect,frame.sh[7].w > .5),1.),vec4f(0.));
 }
 @fragment fn fs_shirt(in: Cloth) -> SceneOut { return cotton(in); }
 @fragment fn fs_leather(in: Cloth) -> SceneOut { return cotton(in); }

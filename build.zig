@@ -4,8 +4,8 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     // zig build: a folder ready to serve in zig-out/web. It is staged in the cache, and web/publish.sh replaces the site in one step.
     const hair = b.option(bool, "hair", "Build Claudia with the studio cut and hair clip") orelse false;
-    const performance = b.option(bool, "performance", "Include the private studio performance and voice") orelse false;
-    const claudia = (b.option(bool, "claudia", "Build the locally packed Claudia portrait") orelse false) or hair or performance;
+    const performance = b.option(bool, "performance", "Include the studio performance and voice") orelse false;
+    const claudia = (b.option(bool, "claudia", "Build the Claudia portrait") orelse false) or hair or performance;
     const wasm = b.addExecutable(.{ .name = "avatar", .root_module = core(b, claudia, .{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
@@ -20,19 +20,37 @@ pub fn build(b: *std.Build) void {
     }
     const site = b.addWriteFiles();
     _ = site.addCopyFile(wasm.getEmittedBin(), "avatar.wasm");
-    _ = site.addCopyDirectory(b.path("web"), "", .{ // web/mote needs the last five
-        .exclude_extensions = if (claudia) &.{".avif"} else &.{},
-        .include_extensions = &.{ ".html", ".js", ".avif", ".bin", ".wasm", ".wgsl", "LICENSE", "LICENSE-APACHE-2.0", "NOTICE" },
-    });
-    if (claudia) _ = site.addCopyDirectory(b.path("studio/textures"), "textures", .{ .include_extensions = &.{".avif"} });
+    if (claudia) {
+        // The studio player has no camera, microphone, speech or chat modules.
+        for ([_][]const u8{ "index.html", "avatar.js", "worker.js", "compile.js", "panel.js" }) |file| {
+            _ = site.addCopyFile(b.path(b.fmt("web/{s}", .{file})), file);
+        }
+    } else {
+        _ = site.addCopyDirectory(b.path("web"), "", .{
+            .include_extensions = &.{ ".html", ".js", ".avif", ".bin", ".wasm", ".wgsl", "LICENSE", "LICENSE-APACHE-2.0", "NOTICE" },
+        });
+    }
+    if (claudia) {
+        _ = site.addCopyDirectory(b.path("studio/textures"), "textures", .{ .include_extensions = &.{".avif"} });
+        _ = site.addCopyFile(b.path("studio/idle.js"), "idle.js");
+        _ = site.addCopyFile(b.path(if (performance) "studio/expressions.bin" else "studio/idle.bin"), "idle.bin");
+    }
     if (performance) {
         _ = site.addCopyFile(b.path("studio/performance.wav"), "performance.wav");
         _ = site.addCopyFile(b.path("studio/performance.js"), "performance.js");
     }
     if (hair) {
         _ = site.addCopyFile(b.path("studio/groom.bin"), "groom.bin");
+        _ = site.addCopyFile(b.path("studio/motion.js"), "motion.js");
+        _ = site.addCopyFile(b.path("studio/lens.js"), "lens.js");
+        _ = site.addCopyFile(b.path("studio/shaders/lens.wgsl"), "shaders/lens.wgsl");
+        _ = site.addCopyFile(b.path("studio/shaders/velocity.wgsl"), "shaders/velocity.wgsl");
+        _ = site.addCopyFile(b.path("studio/shaders/shutter.wgsl"), "shaders/shutter.wgsl");
+        _ = site.addCopyFile(b.path("studio/portrait.js"), "portrait.js");
+        _ = site.addCopyFile(b.path("studio/hair-dynamics.js"), "hair-dynamics.js");
         _ = site.addCopyFile(b.path("studio/groom.js"), "groom.js");
         _ = site.addCopyFile(b.path("studio/shaders/groom.wgsl"), "shaders/groom.wgsl");
+        _ = site.addCopyFile(b.path("studio/shaders/groom_depth.wgsl"), "shaders/groom_depth.wgsl");
     }
     for (list(b, "shaders", ".wgsl")) |name| {
         const custom = claudia and (std.mem.eql(u8, name, "background.wgsl") or std.mem.eql(u8, name, "clothes.wgsl") or std.mem.eql(u8, name, "mouth.wgsl"));

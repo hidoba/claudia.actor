@@ -469,7 +469,52 @@ def geometry(w, source, runtime):
         file.writelines(strands)
 
 
-def textures(w, micro):
+def save(name, value, quality=93):
+    data = np.uint8(np.clip(value * 255 + 0.5, 0, 255))
+    Image.fromarray(data).save(
+        OUT / (name + ".avif"),
+        quality=quality,
+        subsampling="4:4:4",
+        speed=7,
+        max_threads=3,
+    )
+
+
+def surfaces(w, source):
+    # The body occupies UDIM 1002, outside the face atlas. Match the exact
+    # triangle subset in geometry(), including duplicate seam vertices.
+    OUT.mkdir(exist_ok=True)
+    body = read(source / "Body.json")
+    atlas = read(w / "cycles171/BodyUV.json")
+    assert atlas["triangles"] == body["triangles"]
+    p = head(np.array(body["vertices_world_m"]) * 1000)
+    t = np.array(body["triangles"])
+    idx = np.unique(t[p[t, 1].min(1) > -321])
+    uv = np.array(atlas["uv_channels"][0])[idx] - [2,0]
+    assert np.all((uv[:,0] < 0) & (uv[:,0] >= -1))
+    # Match the face part's shading normal at the 96 shared edge vertices,
+    # leaving both UDIM coordinates and their original triangles intact.
+    face = read(source / "Face.json")
+    ft = np.array(face["triangles"])[np.array(face["material_indices"])==0]
+    ids, inv = np.unique(ft, return_inverse=True)
+    fp = head(np.array(face["vertices_world_m"])*1000)[ids]
+    fn = normals(fp, inv.reshape(-1,3))
+    distance, nearest = cKDTree(fp).query(p[idx])
+    seam = distance < .25
+    assert seam.sum() == 96
+    merge = smooth(.25,21.,distance)
+    edge = np.where(seam[:,None],fn[nearest],0.)
+    np.column_stack([uv, merge, edge]).astype("<f4").tofile(ROOT / "core/shoulders.bin")
+    for src, dst in [("body_diffuse", "body"), ("cycles171/T_EnamelStudio169", "enamel")]:
+        with Image.open(w / (src+".png")) as tex:
+            save(dst, np.asarray(tex.convert("RGB"),np.float32)/255,96)
+    for name, channels in [("Normal","xy"), ("DetailNormal","zw")]:
+        with Image.open(w / f"cycles171/T_Teeth_{name}.png") as tex:
+            for i,ch in enumerate(channels):
+                save("dental-"+ch, np.asarray(tex.getchannel(i),np.float32)/255,96)
+
+
+def textures(w, micro, source):
     OUT.mkdir(exist_ok=True)
 
     def rgb(name, size):
@@ -482,15 +527,6 @@ def textures(w, micro):
                 / 255
             )
 
-    def save(name, value, quality=93):
-        data = np.uint8(np.clip(value * 255 + 0.5, 0, 255))
-        Image.fromarray(data).save(
-            OUT / (name + ".avif"),
-            quality=quality,
-            subsampling="4:4:4",
-            speed=7,
-            max_threads=3,
-        )
 
     def encode(v):
         return np.maximum(v, 0.0) ** (1 / 2.2)
@@ -544,7 +580,7 @@ def textures(w, micro):
         save("skin-micro-" + channel, 128/255 + (1 - 2*i) * (plane - plane.mean()), 96)
     save("skin-micro-z", relief[:, :, 0])
     save("skin-micro-w", relief[:, :, 1])
-    save("enamel", rgb("cycles171/T_EnamelStudio169", 1024))
+    surfaces(w, source)
     # Keep the 2x2 eye atlas. The MetaHuman B mask carries the radial
     # fibres in red and the secondary pattern in green. No flash or pupil
     # is painted on the iris, so both can respond to the live rig.
@@ -583,4 +619,4 @@ if __name__ == "__main__":
     parser.add_argument("--micro", type=Path, required=True)
     args = parser.parse_args()
     geometry(args.work, args.base, args.runtime)
-    textures(args.work, args.micro)
+    textures(args.work, args.micro, args.base)

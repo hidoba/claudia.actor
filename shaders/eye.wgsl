@@ -64,7 +64,8 @@ fn fresnel(nv: f32) -> f32 {
 // Compact studio flash reflected by the corneal dome. Filter its angular
 // extent over a pixel to retain the catchlight at portrait distance.
 fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
-  let delta = (reflect(-v,n) - l) * (.5 * radius) + vec3f(.22,.72,0.);
+  let offsetY = select(.72,.22,frame.sh[7].w > .5);
+  let delta = (reflect(-v,n) - l) * (.5 * radius) + vec3f(.22,offsetY,0.);
   let size = .147;
   let variance = size*size + .21 * dot(fwidth(delta),fwidth(delta));
   let spot = exp(-dot(delta,delta)/variance);
@@ -80,13 +81,15 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let up = cross(gaze, right);
   // The MetaHuman globe is larger than the stock eye. Offset the optical
   // model in eye space without moving the eyeball mesh or the rig pivot.
-  let center = frame.eye[in.side].xyz + select(vec3f(0.), .51*right + .39*up + 1.1*gaze, STUDIO);
+  let offset = select(.51,.32,STUDIO && frame.sh[7].w > .5);
+  let center = frame.eye[in.side].xyz + select(vec3f(0.), offset*right + .39*up + 1.1*gaze, STUDIO);
   let pupil = frame.gaze[in.side].w * select(.75,.723,STUDIO);
   let radius = select(CORNEA_RADIUS,8.78,STUDIO);
   let v = normalize(frame.camera.xyz - in.pos);
   let oblique = 1.-saturate(dot(gaze,v));
   let irisRadius = select(IRIS_RADIUS,6.38-.65*oblique,STUDIO);
-  let l = frame.sun_dir.xyz;
+  let key = key_at(in.pos);
+  let l = key.direction;
 
   // Where the view ray enters the cornea sphere.
   let p = in.pos - center;
@@ -101,7 +104,8 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let n = normalize(mix(n_white, hit / radius, clear));
   let nv = saturate(dot(n, v));
 
-  let sunlit = sun_shadow(in.pos, n_white);
+  let visibility = sun_shadow(in.pos, n_white);
+  let sunlit = visibility * key.gain;
 
   let q = vec2f(dot(n_white, right) * (f32(in.side) * 2.0 - 1.0), dot(n_white, up));
   let white = tile(vec2f(0.0, 1.0), q / WHITE_TILE, 2.0 * WHITE_TILE * EYE_RADIUS, 0.6);
@@ -141,6 +145,10 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
     let raised = smoothstep(.12,.31,frame.sh[4u+in.side].w);
     let side = smoothstep(.32,.615,-dot(axis,v));
     white_color *= 1. + .46*raised + vec3f(.455,.27,.31)*side;
+    if (frame.sh[7].w > .5) {
+      iris_light *= mix(vec3f(.067),vec3f(.96,1.02,1.14),aperture);
+      white_color *= vec3f(.95,.91,.93);
+    }
   }
   let body = mix(white_color, iris_light, irisMask * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
   let f = fresnel(select(nv,max(.39,nv),STUDIO));
@@ -148,7 +156,9 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
     + min(frame.sun_color.rgb * sunlit * ggx(n, v, l, 0.12, vec3f(F0)), vec3f(12.0));
   if (STUDIO) {
     // At oblique angles the flash can land on the wet sclera.
-    wet = flash(n,v,l,mix(EYE_RADIUS,radius,clear)) * sunlit * .53 + vec3f(.0015,.0018,.0016);
+    let lamp = catch_at(in.pos);
+    let power = select(1.,lamp.gain,frame.sh[6].w > 0.);
+    wet = flash(n,v,lamp.direction,mix(EYE_RADIUS,radius,clear)) * visibility * power * select(.53,1.24,frame.sh[7].w>.5) + vec3f(.0015,.0018,.0016);
   }
   return SceneOut(vec4f(body * (1.0 - f) + wet, 1.0), vec4f(0.0));
 }
@@ -166,7 +176,8 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
   let rest = vec2f(in.rest_x+1.,in.uv.y);
   let origin = select(vec2f(-19.01,-5.25),vec2f(20.74,-4.67),side);
   let view = normalize(frame.camera.xyz-in.pos);
-  let h = normalize(view+frame.sun_dir.xyz);
+  let lamp = catch_at(in.pos);
+  let h = normalize(view+select(frame.sun_dir.xyz,lamp.direction,frame.sh[6].w > 0.));
   let axis = normalize(frame.eye[1].xyz-frame.eye[0].xyz);
   let slope = vec2f(s*dot(h,axis),h.y)/max(.37,h.z);
   var p = (rest-origin)*vec2f(s,1.);
@@ -189,7 +200,7 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
   let arc = fold.x+.42*fold.y*fold.y-slope.x;
   let petal = (p-vec2f(.94,1.22))*vec2f(2.75,3.8)-slope;
   let bulb = (p-vec2f(.68,.53))*vec2f(.48,.83);
-  var corner = light*vec3f(1.,.85,.77)*sparkle*select(.43,.88,side);
+  var corner = light*select(1.,lamp.gain,frame.sh[6].w > 0.)*vec3f(1.,.85,.77)*sparkle*select(.43,.88,side);
   corner += vec3f(.119,.032,.019)*exp(-dot(bed,bed)) + vec3f(.084,.051,.041)*exp(-arc*arc-fold.y*fold.y);
   corner += vec3f(.24,.18,.16)*exp(-dot(petal,petal));
   corner *= 1.-.33*smoothstep(.22,.74,abs(slope.x));
@@ -246,7 +257,8 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
   let n = normalize(in.normal);
   // The bright sky he faces, as one soft spot: the curves are too small for a picture of it.
   let facing = saturate(dot(n, normalize(v + vec3f(0.24, 0.34, 0.9))));
-  let gloss = frame.sh[0].rgb * (1.5 * exp((facing - 1.0) * 9.0)) + min(frame.sun_color.rgb * (sun_shadow(in.pos, n) * ggx(n, v, frame.sun_dir.xyz, 0.2, vec3f(F0))), vec3f(8.0));
+  let key = key_at(in.pos);
+  let gloss = frame.sh[0].rgb * (1.5 * exp((facing - 1.0) * 9.0)) + min(frame.sun_color.rgb * (key.gain * sun_shadow(in.pos, n) * ggx(n, v, key.direction, 0.2, vec3f(F0))), vec3f(8.0));
   if (in.kind == FLESH) {
     let cover = 0.85 * open * smoothstep(0.0, 0.9, in.uv.y);
     let color = vec3f(0.36, 0.26, 0.27) * ambient(n) * (0.4 + 0.6 * smoothstep(0.0, 0.3, in.uv.x)) + gloss * 0.05;

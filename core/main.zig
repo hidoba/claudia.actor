@@ -25,12 +25,13 @@ const Input = extern struct {
     look_y: f32 = 0,
     look_active: f32 = 0,
     camera: f32 = 0,
-    freeze: f32 = 0,
+    freeze: f32 = 0, // 0 interactive, 1 portrait, 2 forced channels, 3 studio idle
     sample_count: f32 = 0,
     mood: f32 = 0,
-    playback: f32 = 0,
+    playback: f32 = 0, // 0 live, 1 recorded, fractional on the return to live
     playhead: f32 = 0, // fractional source frame
-    _unused: [2]f32 = @splat(0),
+    exposure: f32 = 0, // 1..15 for an offscreen Portrait F exposure
+    matte: f32 = 0, // black or white backing for strand coverage
     samples: [max_samples]f32 = @splat(0),
 };
 
@@ -49,6 +50,7 @@ const Avatar = struct {
     hair: Hair,
     /// The hair grows on the first skin part, which leads the vertex stream.
     skin_len: usize,
+    skin_end: usize, // includes the neck and shoulders
     /// Skin vertices in the middle of the lower and the upper lip edge.
     lips: [2]u32,
     /// Where the upper one rests, in head space.
@@ -73,6 +75,7 @@ const Avatar = struct {
                 vertex_count += part.vertices.len;
                 index_count += part.indices.len;
             };
+            if (material == .skin) self.skin_end = vertex_count;
             draw.* = .{ .material = material, .first_index = @intCast(first), .index_count = @intCast(index_count - first) };
         }
 
@@ -98,8 +101,14 @@ const Avatar = struct {
         self.lip_rest = parts.items[0].vertices[self.lips[1]].pos;
         self.hair = if (types.studio) head.hair else try @import("hair.zig").build(gpa, parts.items[0], &head.eyes);
         self.strands = try gpa.alloc(types.Strand, self.hair.strands.len);
+        if (has_take) {
+            // Both live and recorded rigs apply the four neck joints after deformation.
+            const weights = try scratch.alloc(f32, self.skin_len);
+            @memset(weights, 1);
+            parts.items[0].head_weight = weights;
+            self.take = try .init(gpa, scratch, parts.items);
+        }
         self.deform = try .init(gpa, scratch, parts.items);
-        if (has_take) self.take = try .init(gpa, scratch, parts.items);
         self.rig = .{};
         if (types.studio) self.groom = .{};
         self.input = .{};
@@ -113,7 +122,13 @@ const Avatar = struct {
         const dt = std.math.clamp(dt_seconds, 0, 0.1);
         const in = &self.input;
         const frame = &self.frame;
-        const playing = has_take and in.playback != 0;
+        const amount = if (has_take) std.math.clamp(in.playback, 0, 1) else 0;
+        const playing = amount == 1;
+        // Camera 0 is the user orbit. Only an explicit reference camera
+        // or an offscreen Portrait F exposure uses the still lens.
+        const portrait = types.studio and !playing and in.freeze == 1;
+        const exposing = portrait and in.exposure >= 1 and in.exposure <= 15;
+        const stage = has_take and in.camera == 0 and !exposing;
         const view = camera.place(frame, .{
             .width = in.width,
             .height = in.height,
@@ -121,32 +136,56 @@ const Avatar = struct {
             .pitch = in.pitch,
             .zoom = in.zoom,
             .camera = @trunc(in.camera),
-            .performance = playing,
+            .performance = stage,
+            .focus = if (stage) self.take.opening[3].apply(.{ 0, -30, -75 }) else .{ 0, -30, -50 },
         });
         const samples = in.samples[0..@min(@as(usize, @trunc(@max(in.sample_count, 0))), max_samples)];
         in.sample_count = 0; // consumed, so a frame without new audio does not hear it again
         self.rig.mood = @trunc(std.math.clamp(in.mood, 0, 255));
-        var pose = if (playing)
-            self.take.sample(in.playhead, &self.rig.gaze, self.vertices)
-        else if (in.freeze != 0)
-            self.rig.rest(view)
+        const idle = types.studio and !playing and in.freeze == 3;
+        self.rig.idle = idle;
+        self.rig.shoulders = if (stage) @splat(0) else @import("rig.zig").relaxed;
+        const live_base = if (has_take) self.take.liveBase(stage, idle, self.rig.time + dt, &self.rig.guide) else {};
+        const local_view = if (stage) view.after(live_base.bones[3]) else view;
+        var pose: deform.Pose = if (playing)
+            .{}
+        else if (in.freeze != 0 and !idle)
+            self.rig.rest(local_view)
         else
-            self.rig.update(dt, view, if (in.look_active != 0) .{ .x = in.look_x, .y = in.look_y } else null, samples);
+            self.rig.update(dt, local_view, if (in.look_active != 0) .{ .x = in.look_x, .y = in.look_y } else null, samples);
         if (!playing and in.freeze == 2) @memcpy(&pose.weights, in.samples[0..pose.weights.len]); // forced channels, for test pictures
 
-        if (playing) {
-            self.rig.pupil = 3.32;
-            self.groom.update(self.take.hair, 0);
-            frame.params[1] *= view.t[2] / view.apply(pose.head.t)[2];
-            // Same effective flash distance as the v10 studio at the start of the lean.
-            frame.sh[6][3] = 270;
-        } else {
-            self.deform.run(&pose, self.vertices);
-            if (types.studio) {
-                frame.sh[6][3] = 0;
-                self.groom.update(pose.head, if (in.freeze != 0) 0 else dt);
+        if (types.studio) {
+            frame.sh[7][3] = if (!stage and (portrait or idle)) 1 else 0;
+            if (exposing) {
+                camera.expose(frame, in.exposure - 1);
+                frame.sh[7][3] = 2 + in.matte;
             }
         }
+        if (has_take) {
+            self.take.solve(in.playhead, amount, &live_base, &self.deform, &pose, &self.rig.gaze, self.vertices);
+            self.rig.pupil += (3.32 - self.rig.pupil) * amount;
+        } else self.deform.run(&pose, self.vertices);
+        if (types.studio) {
+            // SSS uses partial coverage to recognize silhouette pixels.
+            // From behind, even the fully covered shoulders can be closer
+            // than the eyes by several hundred mm. Bound all posed skin.
+            var closest: f32 = 3000;
+            for (self.vertices[0..self.skin_end]) |v| {
+                closest = @min(closest, -view.apply(v.pos)[2]);
+            }
+            frame.optics[0] = closest - 2; // include half-float depth rounding
+            const hair_pose = if (has_take) self.take.hair else pose.head;
+            self.groom.update(hair_pose, if (!playing and in.freeze != 0 and !idle) -1 else dt);
+        }
+        // Meter the flash once at the opening pose. It stays in world space
+        // while the performer and the viewer move independently.
+        if (types.studio) frame.sh[6][3] = if (stage) blk: {
+            const centre = camera.scale(@as(camera.Vec, types.eye_center[0]) + types.eye_center[1], 0.5);
+            const to_flash = camera.flash - self.take.opening[3].apply(centre);
+            break :blk camera.dot(to_flash, to_flash);
+        } else 0;
+        if (stage) frame.params[1] *= view.t[2] / view.apply(pose.head.t)[2];
         self.hair.update(self.vertices[0..self.skin_len], self.strands);
         for (types.eye_center, self.rig.gaze, &frame.eye, &frame.gaze, frame.sh[0..2], [2][2]types.Channel{ .{ .eyes_closed_r, .lid_tightener_r }, .{ .eyes_closed_l, .lid_tightener_l } }, 0..) |center, gaze, *eye, *out, *sh, lids, i| {
             const at = pose.head.apply(center);
@@ -157,9 +196,27 @@ const Avatar = struct {
             sh[3] = std.math.clamp((shut - 0.35) / 0.55, 0, 1);
             // Separate closure from squint for the studio fold textures.
             if (types.studio) {
-                frame.sh[i + 2][3] = pose.weights[@backingInt(lids[0])];
+                // The cheek stays raised through a blink. Lid tightening adds
+                // compression at the outer corner only during a smile.
+                const cheek = if (i == 0) types.Channel.cheek_raiser_r else types.Channel.cheek_raiser_l;
+                frame.eye_smile[i] = if (has_take) self.take.folds.lift[i] else pose.weights[@backingInt(cheek)];
+                frame.eye_smile[i + 2] = pose.weights[@backingInt(lids[1])];
+                frame.sh[i + 2][3] = @max(0, pose.weights[@backingInt(lids[0])]);
                 frame.sh[i + 4][3] = pose.weights[@backingInt(if (i == 0) types.Channel.eyes_look_up_r else types.Channel.eyes_look_up_l)];
             }
+        }
+        // Keep smile-driven surface detail tied to the same poses as the mesh.
+        frame.smile = @splat(0);
+        if (has_take and idle and live_base.tracked) {
+            const closed = live_base.mouth[1];
+            const parted = live_base.mouth[2];
+            const lift = closed * 1.15 + parted * 0.66;
+            inline for (.{ types.Channel.lip_corner_puller_r, types.Channel.lip_corner_puller_l }, 0..) |side, i| {
+                const pull = self.rig.guide.weights[@backingInt(side)];
+                frame.smile[i] = (1 - amount) * std.math.clamp(lift + pull * 0.76, 0, 1);
+            }
+            frame.smile[2] = (1 - amount) * (live_base.compression - live_base.lip_release);
+            frame.smile[3] = (1 - amount) * live_base.compression;
         }
         frame.camera[3] = if (playing) in.playhead / 24 else @floatCast(@mod(self.rig.time, 4096));
         const lower: camera.Vec, const upper: camera.Vec = .{ self.vertices[self.lips[0]].pos, self.vertices[self.lips[1]].pos };
@@ -170,6 +227,11 @@ const Avatar = struct {
         const light = near * near * near * near;
         frame.params[2] = light * @max(0, camera.dot(pose.head.y, moved));
         frame.params[3] = light * @sqrt(camera.dot(gap, gap));
+        if (types.studio) {
+            const enamel = if (has_take and amount > 0) @import("root").Take.enamel(in.playhead) else [2]f32{ 1.018, 1.63 };
+            frame.sun_color[3] = 1.018 + (enamel[0] - 1.018) * amount;
+            frame.params[2] = 1.63 + (enamel[1] - 1.63) * amount;
+        }
     }
 
     fn buffer(self: *Avatar, kind: u32) []u8 {

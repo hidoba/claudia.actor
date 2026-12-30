@@ -27,6 +27,13 @@ for (let i = 3; i < strands.length; i += 32) {
   }
 }
 assert.ok(hairCounts.every(n => n > 0), 'vellus, brows and lashes');
+const body = buffer(2);
+let shoulders = 0;
+for(let i=24414*4;i<body.length && body[i]<0;i+=4) {
+  assert.ok(body[i]>=-1 && body[i+1]>=0 && body[i+1]<=1,'body UDIM coordinates');
+  shoulders++;
+}
+assert.equal(shoulders,1636,'both shoulders have body UVs');
 let total = 0;
 for (let i = 0; i < draws.length; i += 4) {
   assert.equal(draws[i+1], total);
@@ -39,16 +46,43 @@ function step() {
   assert.equal(memory.buffer, original);
   assert.ok(vertices.every(Number.isFinite) && strands.every(Number.isFinite));
 }
+input.set([900,1200]);
+input[8] = 1; // Explicit Portrait F reference camera, also in the performance build.
 input[9] = 1;
 step();
+const camera = buffer(0);
+for (const [offset,expected] of [[32,-1.17],[33,298.46596],[34,1973.18525]]) {
+  assert.ok(Math.abs(camera[offset]-expected)<.001, 'Portrait F camera centre in mm');
+}
+assert.ok(Math.abs(camera[0]*450-5996)<.002, 'portrait focal length');
+assert.ok(Math.abs(Math.hypot(camera[5],camera[9])*600-5996)<.002);
+const project = ([x,y,z]) => {
+  const q = [0,1,3].map(k=>x*camera[k]+y*camera[k+4]+z*camera[k+8]+camera[k+12]);
+  return [450*(1+q[0]/q[2]),600*(1-q[1]/q[2])];
+};
+const at = project([0,0,0]);
+assert.ok(Math.abs(at[0]-(450+5996*1.17/1995.29652))<.001);
+assert.ok(Math.abs(at[1]-(600-5996*36.5206037/1995.29652))<.001);
+for (const offset of [56,60]) assert.deepEqual([...camera.slice(offset,offset+3)],[0,0,1]);
 const rest = vertices.slice();
 const restHairs = strands.slice();
 const fixed = pose.slice();
 const flash = buffer(0).slice(36, 39);
+for (let j = 0; j < 15; j++) {
+  input[14] = 1 + j;
+  input[15] = j % 2;
+  step();
+  assert.deepEqual(vertices, rest, 'no pose drift during exposure');
+  const current = project([0,0,0]);
+  const jitter = Math.hypot(current[0]-at[0],current[1]-at[1]);
+  assert.ok(Math.abs(jitter - .73*Math.sqrt(j/15)) < .001);
+  assert.equal(camera[95], 2 + j % 2);
+}
+input[14] = input[15] = 0;
 input[2] = .7;
 step();
 assert.deepEqual(pose, fixed, 'orbit does not move the hair');
-assert.ok(Math.abs(buffer(0)[36]-flash[0]) > .45, 'studio flash follows the camera');
+assert.deepEqual(buffer(0).slice(36,39), flash, 'studio flash is independent of the camera');
 for (let i = 0; i < 3; i++) {
   const axis = [buffer(0)[16+i],buffer(0)[20+i],buffer(0)[24+i]];
   const dot = axis.reduce((s,x,j)=>s+x*buffer(0)[36+j],0) / Math.hypot(...axis);
@@ -78,7 +112,7 @@ for (const channel of [14,15,16,17,18,19,20,21]) {
   assert.ok(vertices.some((v,i)=>i%6<3 && Math.abs(v-rest[i])>.05), 'directional lid morph '+channel);
 }
 force(24);
-assert.ok(buffer(0).at(-1) > 10, 'open jaw');
+assert.ok(buffer(0)[103] > 10, 'open jaw');
 let jawHairs = 0;
 for (let i = 0; i < strands.length; i += 32) {
   if (strands[i+3] !== 0) continue;
@@ -89,19 +123,42 @@ input[9] = 0;
 guide[0] = 1;
 guide[2] = .21;
 guide[15 + 32] = guide[15 + 33] = .8;
-let lag = 0;
+const samples = [];
 for (let i = 0; i < 36; i++) {
   avatar_update(1 / 60);
   assert.ok(pose.every(Number.isFinite));
-  lag = Math.max(lag, Math.hypot(...pose.subarray(16, 19)));
+  samples.push(pose.slice());
 }
-assert.ok(lag > .1 && lag < 8, 'ends follow the guide with bounded lag');
+assert.ok(Math.abs(samples[0][16] - 1/60) < 1e-6, 'guide time step');
 step();
 assert.ok(vertices.some((v, i) => Math.abs(v - rest[i]) > 8), 'guide moves head');
 // Compare the groom matrix to the actual posed left eye, independent of orbit.
 for (let k = 0; k < 3; k++) {
   const eye = pose[k+12] - 31.33 * pose[k] - .26 * pose[k+4] - 14.60 * pose[k+8];
   assert.ok(Math.abs(eye - buffer(0)[48+k]) < .001, 'hair follows the skull');
+}
+// Actual central lid-margin vertices, in the unrotated skull frame.
+// Test the rig's target-to-gaze path rather than forcing morph channels.
+function lids(x,y,shut=0) {
+  input[9]=3;
+  guide.fill(0);
+  guide[0]=1;
+  guide.set([x,y,shut,shut],11);
+  for (let i=0;i<42;i++) avatar_update(1/60);
+  return [2638,3239,17824,17677].map(index=>[0,1].map(j=>
+    [0,1,2].reduce((s,k)=>s+pose[4*j+k]*(vertices[index*6+k]-pose[12+k]),0)));
+}
+const centre=lids(0,.091), up=lids(0,.331), down=lids(0,-.149);
+const left=lids(-.3,.091), right=lids(.3,.091);
+const highBlink=lids(0,.33,1), lowBlink=lids(0,-.2,1);
+for (const i of [0,2]) {
+  const aperture = sample=>sample[i][1]-sample[i+1][1];
+  assert.ok(aperture(up)>aperture(centre)+.45 && aperture(down)<aperture(centre)-.65,'gaze changes visible height');
+  for(const k of [i,i+1]) {
+    const shift=right[k][0]-left[k][0];
+    assert.ok(shift>.18 && shift<1.15,'small lateral lid follow');
+    assert.ok(Math.hypot(...highBlink[k].map((x,j)=>x-lowBlink[k][j]))<.025,'no gaze leakage through closed lids');
+  }
 }
 guide.fill(0);
 input[9] = 1;
@@ -112,13 +169,79 @@ assert.deepEqual(pose, fixed);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
 
 if (process.argv[3]) {
+  const { hairBudget } = await import('./groom.js');
+  const budget = hairBudget();
+  let time = 0, resolution;
+  function simulate(ms, cost, frames) {
+    for (let i=0; i<frames; ++i) {
+      resolution = budget(time += ms, cost);
+      assert.ok(resolution >= .5 && resolution <= 1);
+    }
+    return resolution;
+  }
+  assert.equal(simulate(1000/30, 7, 120), 1, 'a capped display alone preserves full hair');
+  assert.equal(simulate(1000/30, 30, 150), .5, 'sustained GPU pressure reduces the scalp buffer resolution');
+  assert.equal(simulate(2500, 7, 1), .5, 'a hidden tab resets the measurement');
+  assert.equal(simulate(1000/60, 8, 540), 1, 'headroom restores the full groom');
+
+  for (let i=0; i<10; i++) {
+    simulate(1000/120, 9.5, 9);
+    simulate(1000/60, 9.5, 1);
+  }
+  assert.ok(resolution<1, 'a skipped refresh every tenth frame on a busy 120 Hz display reduces hair resolution');
+  assert.equal(simulate(1000/120, 5, 360), 1, 'restore full resolution on fast displays');
+
+  // A single cheap completion each window must neither hide sustained
+  // pressure nor trigger repeated allocation of a larger hair layer.
+  const mixed = hairBudget();
+  let level = 1, switches = 0, clock = 0;
+  for (let i=0; i<600; i++) {
+    const busy = level===1;
+    clock += 1000/(busy ? 48 : 60);
+    const next = mixed(clock, i%25===0 ? 6 : busy ? 20 : 11);
+    if (level!==next) switches++;
+    level = next;
+  }
+  assert.equal(level,.875);
+  assert.equal(switches,1,'hold the stable level through isolated cheap frames');
+  // If an attempted upgrade overloads the GPU, stay at the working
+  // resolution for the next several measurement windows.
+  const borderline = hairBudget();
+  level=1;
+  switches=clock=0;
+  for (let i=0; i<600; i++) {
+    clock += 1000/(level===1 ? 48 : 60);
+    const next = borderline(clock, level===1 ? 20 : 9);
+    if (level!==next) switches++;
+    level=next;
+  }
+  assert.equal(switches,3,'one failed increase followed by a cooldown');
+  assert.equal(level,.875);
+  for (let i=0; i<600; i++) level=borderline(clock+=1000/60,8);
+  assert.equal(level,1,'recover after sustained headroom');
+
   const data = await readFile(process.argv[3]);
-  assert.equal(data.toString('ascii', 0, 4), 'BOB1');
-  const n = data.readUInt32LE(4), steps = data.readUInt32LE(8), clip = data.readUInt32LE(12);
-  assert.ok(steps >= 2 && n > 0 && clip > 0 && clip % 3 === 0);
-  assert.equal(data.length, 16 + 12 * (clip + n * steps));
+  const { bobDynamics } = await import('./hair-dynamics.js');
+  const dynamics = bobDynamics(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  const lag = Math.max(...samples.map(s => dynamics.advance(s)));
+  assert.ok(lag > .0001 && lag < .0316, 'ends follow the guide with bounded lag ' + lag);
+  for (const a of [-.40,.40]) {
+    const p = new Float32Array(24);
+    p.set([Math.cos(a),Math.sin(a),0,0,-Math.sin(a),Math.cos(a),0,0,0,0,1,0,0,0,0,1,1/60]);
+    let settled;
+    for (let k=0;k<120;k++) settled=dynamics.advance(p);
+    assert.ok(settled>.014 && settled<.0316, 'long locks hang when tilted ' + settled);
+    assert.ok(Math.abs(dynamics.advance(p)-settled) < 1e-5, 'stationary head settles');
+  }
+  assert.ok(dynamics.values.every(Number.isFinite));
+  assert.equal(data.toString('ascii', 0, 4), 'BOB2');
+  const n = data.readUInt32LE(4), wisps = data.readUInt32LE(8), clip = data.readUInt32LE(12);
+  assert.deepEqual([n,wisps], [91461,7299+426]);
+  const points = n * 39 + wisps * 150;
+  assert.ok(clip > 0 && clip % 3 === 0);
+  assert.equal(data.length, 16 + 12 * (clip + points));
   const kinds = new Set();
-  for (let i = 0; i < clip + n * steps; i++) {
+  for (let i = 0; i < clip + points; i++) {
     const off = 16 + i * 12;
     const kind = data[off+7] & 3;
     kinds.add(kind);
@@ -126,8 +249,8 @@ if (process.argv[3]) {
     assert.ok(kind < 2);
     const norm = Math.hypot(data.readInt8(off+8), data.readInt8(off+9), data.readInt8(off+10));
     assert.ok(Math.abs(norm - 127) < 1);
-    if ((i - clip) % steps === 0) assert.equal(data[off+11], 0, 'anchored root');
+    if ((i - clip < n * 39 ? (i - clip) % 39 : (i - clip - n * 39) % 150) === 0) assert.equal(data[off+11], 0, 'anchored root');
   }
   assert.equal(kinds.size, 4, 'black hair, copper, star and pin');
-  console.log('Studio cut passed with', n, 'curves and', steps, 'points per curve');
+  console.log('Studio cut passed with', n + wisps, 'curves and', points, 'points');
 }

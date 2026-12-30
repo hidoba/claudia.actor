@@ -519,6 +519,8 @@ pub const Curve = extern struct {
 
 pub fn bind(gpa: std.mem.Allocator, skin: types.Part, curves: []align(1) const Curve) !Hair {
     const rooted = try gpa.alloc(Rooted, curves.len);
+    var seeds: std.Random.DefaultPrng = .init(183);
+    const rand = seeds.random();
     for (curves, rooted) |curve, *out| {
         var strand = Strand{
             .edge = .{ curve.root, curve.next, curve.root },
@@ -533,6 +535,24 @@ pub fn bind(gpa: std.mem.Allocator, skin: types.Part, curves: []align(1) const C
             .kind = @fromBackingInt(@intCast(curve.kind)),
         };
         for (&strand.points, curve.points) |*p, xyz| p.* = xyz;
+        if (strand.kind == .brow) {
+            // Fixed per hair, in the bind pose. Keep each follicle and its
+            // facial attachment while breaking up parallel, coplanar tips.
+            const across = unit(camera.cross(strand.up, strand.points[shown - 1] - strand.points[0]));
+            const tail = std.math.clamp((@abs(strand.points[0][0]) - 40) / 12, 0, 1);
+            const skew = (rand.float(f32) - 0.5) * (0.82 + 0.49 * tail);
+            const arch = 0.09 + 0.46 * rand.float(f32);
+            const reach = 0.83 + 0.23 * rand.float(f32) - 0.18 * tail;
+            const pigment = rand.float(f32);
+            strand.color *= splat(0.58 + 1.25 * pigment * pigment);
+            const width = (0.66 + 0.39 * rand.float(f32)) * (1 - 0.16 * tail);
+            const base_point = strand.points[0];
+            for (&strand.points, &strand.radius, 0..) |*p, *r, i| {
+                const f = step(i);
+                p.* += (p.* - base_point) * splat((reach - 1) * f) + across * splat(f * f * skew) + strand.up * splat(arch * f * (2.4 - 1.65 * f));
+                r.* *= width * (1 - 0.16 * f * f);
+            }
+        }
         out.* = strand.fix(skin);
     }
     return .{ .strands = rooted };

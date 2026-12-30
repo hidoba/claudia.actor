@@ -1,0 +1,5 @@
+*.bin binary
+*.avif binary
+*.wav binary
+*.jpg binary
+*.wasm binary

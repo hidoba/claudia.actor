@@ -22,7 +22,8 @@ const SHUT_LASH = 4.0;
   let k = max(v / 2u, 1u);
   let p = hair[first + k];
   let to_eye = normalize(frame.camera.xyz - p.xyz);
-  let l = frame.sun_dir.xyz;
+  let key = key_at(p.xyz);
+  let l = key.direction;
   let t = normalize(hair[first + clamp(k + 1u, 2u, 6u)].xyz - hair[first + k - min(k - 1u, 1u)].xyz);
   let up = normalize(hair[first + 1u].xyz - hair[first].xyz);
 
@@ -60,6 +61,25 @@ const SHUT_LASH = 4.0;
   if (STUDIO && look.w != FUZZ) {
     // Let skin show through the thinner, more isolated hairs.
     opacity *= select(.94,.88,lash);
+    if (frame.sh[7].w > .5) {
+      sun *= .21;
+      opacity *= 1.09;
+    }
+    if (brow) {
+      // Soft secondary reflection along the shaft, strongest over the
+      // curved midsection. The skin remains visible at fine tips.
+      let rim = lobe(sl + sv - .17,.29) * around * (.5+.5*wrap);
+      // Stable cuticle variation, independent of the camera and expression.
+      let seed = fract(f32((i*2654435761u)>>8u)/16777216.);
+      let flash = select(1.,.32,frame.sh[7].w > .5);
+      let gloss = (.006+.025*seed*seed) * lobe(sl+sv-.10*seed,.16+.15*seed);
+      sun += frame.sun_color.rgb * day * flash * (gloss + (.004 + .040*sqrt(color)) * rim);
+      sky += color * (.12+.82*seed) * mix(.4,1.,smoothstep(1.,3.,f32(k)));
+      opacity *= mix(.91,.67,smoothstep(4.,6.,f32(k)));
+      let axis = normalize(frame.eye[1].xyz-frame.eye[0].xyz);
+      let base = hair[first+1u].xyz - .5*(frame.eye[0].xyz+frame.eye[1].xyz);
+      opacity *= 1.-.30*smoothstep(45.,57.,abs(dot(base,axis)));
+    }
     if (lash) {
       // The outside fan has more overlapping strands. Reduce coverage
       // there, using the root so the tip keeps its taper through a blink.
@@ -68,6 +88,7 @@ const SHUT_LASH = 4.0;
       opacity *= 1.-.25*smoothstep(35.,45.,abs(dot(root,axis)));
     }
     sky += select(vec3f(.44),vec3f(1.19,1.32,.93),lash) * color;
+    if (frame.sh[7].w > .5) { sky *= .17; }
   }
   if (STUDIO && look.w == FUZZ) {
     // Translucent hairs also catch the flash over the face. Keep the
@@ -82,15 +103,16 @@ const SHUT_LASH = 4.0;
 
   var bleed = select(vec4f(0.0), vec4f(fill * vec3f(0.13, 0.03, 0.015) * saturate(dot(up, to_eye)), 8.0 * radius), look.w == SHUT_LASH);
   // Fade a narrow contact shadow into the lit skin between lash roots.
+  if (brow) { bleed.a = 2.8 * radius * (1.-smoothstep(1.,5.,f32(k))); }
   if (lash) { bleed.a = 4.4 * radius * (1.-smoothstep(2.,5.,f32(k))); }
   // Integrate the narrow ribbons over a soft pixel footprint at portrait
   // distance. Preserve their energy and leave the rest of the face sharp.
-  if (lash || brow) { bleed.r = .35*(1.-smoothstep(3.,9.,frame.params.y)); }
+  if (lash || brow) { bleed.r = select(.35,.03,frame.sh[7].w > .5)*(1.-smoothstep(3.,9.,frame.params.y)); }
   let from_middle = (f32(v & 1u) * 2.0 - 1.0) * (radius + 0.5 + bleed.a + select(0.,bleed.r,STUDIO));
   let pos = p.xyz + normalize(cross(t, to_eye)) * (from_middle / frame.params.y);
   var clip = frame.view_proj * vec4f(pos, 1.0);
   if (opacity == 0.0) { clip = vec4f(0.0, 0.0, -1.0, 1.0); }
-  return Varyings(clip, vec4f(sky, radius), vec4f(sun, opacity), vec4f(p.xyz, from_middle), up, bleed);
+  return Varyings(clip, vec4f(sky, radius), vec4f(sun * key.gain, opacity), vec4f(p.xyz, from_middle), up, bleed);
 }
 
 fn lobe(x: f32, width: f32) -> f32 {

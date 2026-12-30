@@ -15,6 +15,7 @@ const channel_count = @typeInfo(Channel).@"enum".field_names.len;
 const Channels = @Vector(channel_count, f32);
 const Angles = @Vector(2, f32);
 
+pub const relaxed = if (types.studio) Vec{ 0, -29.5, 7.8 } else @as(Vec, @splat(0));
 const eye_middle = camera.scale(@as(Vec, types.eye_center[0]) + @as(Vec, types.eye_center[1]), 0.5);
 /// The head turns about the top of the neck.
 const neck = Vec{ 0, -105, -90 };
@@ -27,6 +28,9 @@ pub const Look = struct { x: f32, y: f32 };
 pub const Rig = struct {
     time: f64 = 0,
     prng: Random.DefaultPrng = .init(65),
+    idle: bool = false,
+    // The recorded stage already includes the relaxed shoulder offset.
+    shoulders: Vec = relaxed,
     blink: Blink = .{},
     eyes: Eyes = .{ .at = resting },
     voice: Voice = .{},
@@ -62,19 +66,21 @@ pub const Rig = struct {
         self.voice.update(dt, samples);
         // A guide takes over within a third of a second, for speech in half of that.
         const guide = &self.guide;
-        const whole = self.led.approach(.{std.math.clamp(guide.whole, 0, 1)}, @splat(9), dt)[0];
+        const whole: f32 = if (self.idle) 1 else self.led.approach(.{std.math.clamp(guide.whole, 0, 1)}, @splat(9), dt)[0];
         const told = self.told.approach(.{std.math.clamp(guide.speech, 0, 1)}, @splat(20), dt)[0] * (1 - whole);
         const alone = 1 - whole;
         const guided = whole + told;
         const speech = self.voice.emphasis * (1 - guided);
 
         // Breath: in for 40% of the cycle, out slowly, a short rest.
-        self.breath = @mod(self.breath + dt / (4.4 + 0.7 * wander(0.2 * t, 1)), 1);
-        const air = if (self.breath < 0.4) ease(self.breath / 0.4) else settle((self.breath - 0.4) / 0.6);
-        const body = Affine{ .x = .{ 1 + 0.003 * air, 0, 0 }, .y = .{ 0, 1, -0.012 * air }, .t = .{ 0, 1.2 * air, -0.012 * 170 * air } };
+        const air = if (types.studio and self.idle) guide.idle_detail[0] else blk: {
+            self.breath = @mod(self.breath + dt / (4.4 + 0.7 * wander(0.2 * t, 1)), 1);
+            break :blk if (self.breath < 0.4) ease(self.breath / 0.4) else settle((self.breath - 0.4) / 0.6);
+        };
+        const body = Affine{ .x = .{ 1 + 0.003 * air, 0, 0 }, .y = .{ 0, 1, -0.012 * air }, .t = self.shoulders + Vec{ 0, 1.2 * air, -0.012 * 170 * air } };
 
-        // The head follows the eyes late and only part of the way, and never stands quite still.
-        const follow = self.turn.approach((wanted - resting) * @as(Angles, .{ 0.26, 0.38 }), @splat(5), dt);
+        // Claudia keeps her independent head motion even if the listening clip is unavailable.
+        const follow: Angles = if (types.studio) @splat(0) else self.turn.approach((wanted - resting) * @as(Angles, .{ 0.26, 0.38 }), @splat(5), dt);
         const mood = &moods[@min(self.mood, moods.len - 1)];
         const sway = self.sway.approach(mood.sway, @splat(9), dt) * @as(Angles, @splat(@sin(11 * t)));
         // A lean turns the head too, which is taken out of the turn of the head itself.
@@ -92,7 +98,8 @@ pub const Rig = struct {
 
         var pose = Pose{ .head = head, .body = chest.after(body) };
         const ahead = head.rotate(direction(guide.look));
-        const at = @as(Angles, @splat(alone)) * self.eyes.at + @as(Angles, @splat(whole)) * Angles{ std.math.atan2(ahead[0], ahead[2]), std.math.asin(std.math.clamp(ahead[1], -1, 1)) };
+        const tracked = types.studio and self.idle and guide.idle_detail[2] > 0.5;
+        const at = if (tracked) trackedFixation(lens, guide) else if (self.idle) idleFixation(head, lens, guide.look) else @as(Angles, @splat(alone)) * self.eyes.at + @as(Angles, @splat(whole)) * Angles{ std.math.atan2(ahead[0], ahead[2]), std.math.asin(std.math.clamp(ahead[1], -1, 1)) };
         var shut = self.blink.shut();
         for (&shut, guide.shut) |*s, guide_shut| s.* = mix(s.*, std.math.clamp(guide_shut, 0, 1), whole);
         const seen = head.unrotate(direction(at));
@@ -107,6 +114,17 @@ pub const Rig = struct {
         const own = self.face.approach(self.expression(t, @max(0, raised)), speeds, dt) * (@as(Channels, @splat(1)) - mouth * @as(Channels, @splat(told))) + @as(Channels, feeling) * left;
         // The guide's motion is already smooth and in time, so it skips the springs.
         pose.weights = own * @as(Channels, @splat(alone)) + @as(Channels, guide.weights) * @as(Channels, @splat(guided));
+        if (self.idle) {
+            if (tracked) {
+                // A bite rolls the lower lip beyond the normal speech range.
+                // Keep the eye and corner controls within their regular limits.
+                pose.weights = @min(@as(Channels, @splat(1)), @as(Channels, pose.weights));
+                inline for (.{ Channel.lip_suck_lb, Channel.lip_suck_rb }) |c| {
+                    const k = @backingInt(c);
+                    pose.weights[k] = std.math.clamp(guide.weights[k], 0, 1.85);
+                }
+            } else pose.weights = @min(@as(Channels, @splat(1)), @as(Channels, pose.weights) * listening_gain + @as(Channels, feeling));
+        }
         // Lids ride on the eyeball: both follow it up and down, the upper one further. Raised brows pull them open.
         const lids = [2][4]Channel{
             .{ .eyes_closed_r, .lid_tightener_r, .inner_brow_raiser_r, .outer_brow_raiser_r },
@@ -123,6 +141,12 @@ pub const Rig = struct {
                 // the generic blink approximation here moves them twice.
                 blink.* = @max(blink.*, s);
                 squint.* *= 1 - blink.*;
+                if (tracked) {
+                    // At the widest apertures the regular widen shape runs out
+                    // of travel. Continue along the upper lid's opening arc.
+                    const wide = pose.weights[@backingInt(if (channel[0] == .eyes_closed_r) types.Channel.upper_lid_raiser_r else types.Channel.upper_lid_raiser_l)];
+                    blink.* -= 0.29 * ease((wide - 0.35) / 0.65) * (1 - blink.*);
+                }
                 continue;
             }
             pose.weights[@backingInt(channel[3])] = brow.*; // his brows go up as one
@@ -135,19 +159,21 @@ pub const Rig = struct {
 
         // Eyes roll down a little under closing lids.
         self.aim(&pose, at + @as(Angles, .{ 0, -0.03 * shut[0] }), distance);
-        self.pupil = rest_pupil + 0.07 * wander(1.3 * t, 9);
+        self.pupil = rest_pupil + (if (types.studio and self.idle) guide.idle_detail[1] else 0.07 * wander(1.3 * t, 9));
         return pose;
     }
 
-    /// The exact rest pose, eyes on the lens as in the reference photos.
+    /// The still reference pose for this character.
     pub fn rest(self: *Rig, view: Affine) Pose {
+        self.pupil = rest_pupil;
+        if (types.studio) {
+            // Portrait F uses zero eye rotation, even on a camera orbit.
+            self.gaze = @splat(.{ 0, 0, 1 });
+            return .{ .body = .{ .t = self.shoulders } };
+        }
         var pose = Pose{};
         const lens = camera.position(view);
         self.aim(&pose, comfortable(anglesTo(lens)), length(lens - eye_middle));
-        // Frozen rest is the unmodified mesh used as the zero for testing
-        // individual morphs, including independent left and right blinks.
-        if (types.studio) pose.weights = @splat(0);
-        self.pupil = rest_pupil;
         return pose;
     }
 
@@ -169,8 +195,11 @@ pub const Rig = struct {
                     .{ .eyes_look_left_l, .eyes_look_right_l, .eyes_look_up_l, .eyes_look_down_l },
                 };
                 const open = 1 - pose.weights[@backingInt(if (i == 0) Channel.eyes_closed_r else Channel.eyes_closed_l)];
-                for (channels[i], [4]f32{ yaw, -yaw, pitch, -pitch }) |channel, angle| {
-                    pose.weights[@backingInt(channel)] = std.math.clamp(angle * 1.08, 0, 0.52) * open;
+                // Calibrate lid excursion separately from globe rotation. The
+                // native lateral shapes carry both rims by a fraction of a
+                // millimetre. Full closure takes precedence in all directions.
+                for (channels[i], [4]f32{ yaw, -yaw, pitch, -pitch }, [4]f32{ 1.08, 1.08, 1.38, 1.29 }) |channel, angle, gain| {
+                    pose.weights[@backingInt(channel)] = std.math.clamp(angle * gain, 0, 0.58) * open;
                 }
                 const widen = &pose.weights[@backingInt(if (i == 0) Channel.upper_lid_raiser_r else Channel.upper_lid_raiser_l)];
                 widen.* *= open;
@@ -281,6 +310,58 @@ const resting = blk: {
     @setEvalBranchQuota(10000);
     break :blk anglesTo(camera.restPosition());
 };
+
+// The recording has strong puckers and blinks but very little brow, lid
+// and cheek lift on this mesh. Keep those signals on their original clocks.
+const listening_gain: Channels = blk: {
+    @setEvalBranchQuota(30000);
+    var gains: Channels = @splat(1);
+    set(&gains, "inner_brow_raiser", 2.7);
+    set(&gains, "outer_brow_raiser", 3.2);
+    set(&gains, "brow_lowerer", 2.4);
+    set(&gains, "lid_tightener", 1.85);
+    set(&gains, "upper_lid_raiser", 2.1);
+    set(&gains, "cheek_raiser", 3);
+    set(&gains, "lip_corner_puller", 1.55);
+    set(&gains, "dimpler", 1.35);
+    set(&gains, "upper_lip_raiser", 1.18);
+    set(&gains, "jaw_drop", 1.15);
+    break :blk gains;
+};
+
+// In interactive idle guide.look is the recorded offset on the viewer's
+// fixation plane. Rebuild the centre from the live lens even mid-drag.
+// The eyes can move ahead of the neck, within a comfortable range.
+fn idleFixation(head: Affine, lens: Vec, offset: Angles) Angles {
+    const delta = anglesTo(lens) - resting;
+    const elevation = delta[1] * 1.65;
+    const span = @sqrt(delta[0] * delta[0] + elevation * elevation);
+    const reach = 1 - ease((span - 0.62) / 0.43);
+    const centre = resting + delta * @as(Angles, @splat(reach));
+    const forward = direction(centre);
+    const right = camera.normalize(camera.cross(.{ 0, 1, 0 }, forward));
+    const up = camera.cross(forward, right);
+    const target = eye_middle + camera.scale(forward + camera.scale(right, @tan(offset[0])) + camera.scale(up, @tan(offset[1])), length(lens - eye_middle));
+    const origin = head.apply(eye_middle);
+    const ray = head.unrotate(camera.normalize(target - origin));
+    const yaw = std.math.clamp(std.math.atan2(ray[0], ray[2]), -0.42, 0.39);
+    const pitch = std.math.clamp(std.math.asin(std.math.clamp(ray[1], -1, 1)), -0.23, 0.40);
+    const limited = head.rotate(direction(.{ yaw, pitch }));
+    return anglesTo(origin + camera.scale(limited, length(target - origin)));
+}
+
+// A recording supplies eye rotation in skull space. Only the difference
+// between the opening lens and the viewer's lens steers a recorded look.
+// The same target drives convergence, vertical lid travel and orbital motion.
+fn trackedFixation(lens: Vec, guide: *const types.Guide) Angles {
+    if (!types.studio) return resting;
+    const viewer = anglesTo(lens);
+    const baseline: Angles = guide.idle_detail[44..46].*;
+    const delta = viewer - baseline;
+    const reach = 1 - ease((@sqrt(@reduce(.Add, delta * delta)) - 0.52) / 0.42);
+    const look = @as(Angles, guide.look) + delta * @as(Angles, @splat(reach));
+    return .{ std.math.clamp(look[0], -0.75, 0.75), std.math.clamp(look[1], -0.42, 0.62) };
+}
 
 /// The channels that follow the voice.
 const mouth: Channels = blk: {

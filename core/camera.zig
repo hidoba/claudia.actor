@@ -2,10 +2,10 @@
 //! Cameras and light. Every matrix is column major, as WGSL reads it.
 const std = @import("std");
 const fit = if (types.studio) struct {
-    const focal = 3801.6;
-    const image_size = [2]f32{ 720, 960 };
-    // V10 opening camera, in the eye-centred coordinate system.
-    const views = [_][6]f32{.{ -0.02564839, 0.15561718, 0.01771141, 1.41272, 45.7158, -1530.5236 }};
+    const focal = 5996.0;
+    const image_size = [2]f32{ 900, 1200 };
+    // Studio 160 / Portrait F, in the eye-centred coordinate system (mm).
+    const views = [_][6]f32{.{ 0, 0.16842426616, 0, 1.17, 36.5206037, -1995.29652 }};
 } else @import("fit.zig");
 const types = @import("types.zig");
 
@@ -96,6 +96,7 @@ pub const Shot = struct {
     /// 0 = orbit, 1..5 = reference view (4 = profile, 5 = back).
     camera: u32,
     performance: bool = false,
+    focus: Vec = pivot,
 };
 
 /// Fills the camera part of the frame and returns the view. The picture height always covers the reference picture height.
@@ -106,18 +107,16 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const take = types.studio and shot.performance;
     const v = if (take) [6]f32{ 0, 0.029670597, 0, 4.675273, 80.38196, -1212.5857 } else fit.views[0];
     const rest = if (take) Affine.euler(v[0], v[1], v[2]).carrying(@splat(0), v[3..6].*) else referenceView(if (orbit) 0 else @min(shot.camera, fit.views.len) - 1);
-    // The full take moves through more than 22 cm in depth. Give profile
-    // views a fixed centre between the extremes of the head's travel.
-    const focus = if (take) Vec{ 0, -45, 0 } else pivot;
+    // Rotate around the original skull centre, even during the lean.
+    const focus = shot.focus;
     const view = if (orbit) Affine.euler(v[0] + shot.yaw, v[1] + shot.pitch, v[2]).carrying(focus, rest.apply(focus)) else rest;
     const zoom = if (orbit) shot.zoom else 1;
 
-    const focal: f32 = if (take) 3120 else fit.focal;
-    const sy: f32 = focal / (fit.image_size[1] / 2.0);
+    const sy: f32 = if (take) 3120.0 / 480.0 else fit.focal / (fit.image_size[1] / 2.0);
     const sx = sy * shot.height / shot.width;
     const c = rest.apply(focus);
-    // Principal point at y=500 in the 960 pixel film gate.
-    const shift_y = if (types.studio) 40.0 / 960.0 else @as(f32, if (orbit) 2 * lower else 0);
+    // Only the moving take uses the off-centre 960 px film gate.
+    const shift_y = if (take) 40.0 / 960.0 else @as(f32, if (orbit) 2 * lower else 0);
     const shift = [2]f32{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y };
     inline for (.{ view.x, view.y, view.z, view.t }, 0..) |axis, i| {
         frame.view_proj[4 * i ..][0..4].* = .{
@@ -130,22 +129,23 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const eye = position(view);
     frame.camera = .{ eye[0], eye[1], eye[2], frame.camera[3] };
     frame.viewport = .{ shot.width, shot.height, 1 / shot.width, 1 / shot.height };
-    frame.params[1] = zoom * focal * shot.height / fit.image_size[1] / -view.t[2];
+    frame.params[1] = zoom * sy * shot.height * 0.5 / -view.t[2];
 
     // Every photo was exposed with the sun behind him. Seen from the sunny side the same exposure would burn him out.
     const sunny = @min(@max((dot(normalize(eye - pivot), sun_dir) + 0.85) / 1.25, 0), 1);
     const t: Vec = @splat(sunny * sunny * (3 - 2 * sunny));
     frame.sun_color[0..3].* = sun_color + t * (sunny_color - sun_color);
-    if (types.studio) studioFlash(frame, view);
+    if (types.studio) studioFlash(frame, flash);
     return view;
 }
 
 // Light, estimated from the front reference by fitting shaded and lit skin against the normals of the fitted head.
 // Least squares over 22000 patches of skin and clothes in the front photo. The sun's strength and tint are held down so that skin
 // and leather keep their own color when seen from the lit side; the gold of the rim is in the glints of skin.wgsl.
-const sun_azimuth = if (types.studio) 2.4 else -150.0;
-const sun_elevation = if (types.studio) 10.9 else 6.0;
-pub const sun_dir: Vec = blk: {
+pub const flash = Vec{ 62.05398, 456.77895, 2275.67963 };
+const sun_azimuth = -150.0;
+const sun_elevation = 6.0;
+pub const sun_dir: Vec = if (types.studio) normalize(flash) else blk: {
     const a = std.math.degreesToRadians(sun_azimuth);
     const e = std.math.degreesToRadians(sun_elevation);
     break :blk .{ @cos(e) * @sin(a), @sin(e), @cos(e) * @cos(a) };
@@ -165,28 +165,43 @@ const sh = if (types.studio) [9][3]f32{
     .{ 0.065, 0.038, 0.024 }, .{ 0.111, 0.090, 0.085 }, .{ 0.067, 0.054, 0.026 },
 };
 
-/// The studio flash travels with the camera. Rotate its shadow projection
-/// with it, using a fixed volume enclosing the bob, shoulders and bust.
-fn studioFlash(frame: *types.Frame, view: Affine) void {
-    const local = referenceView(0).rotate(sun_dir);
-    const right = normalize(cross(.{ 0, 1, 0 }, local));
-    const direction = view.unrotate(local);
-    const x = scale(view.unrotate(right), 1.0 / 300.0);
-    const y = scale(view.unrotate(cross(local, right)), 1.0 / 360.0);
-    const z = scale(direction, -1.0 / 780.0);
+/// Keep the p000 flash and its shadow volume fixed on the studio stage.
+fn studioFlash(frame: *types.Frame, at: Vec) void {
+    const direction = normalize(at);
+    const right = normalize(cross(.{ 0, 1, 0 }, direction));
+    const x = scale(right, 1.0 / 300.0);
+    const y = scale(cross(direction, right), 1.0 / 360.0);
+    // The forward lean puts the fringe beyond the original 390 mm
+    // half-depth. Leave room for the swinging tips on both sides.
+    const z = scale(direction, -1.0 / 1120.0);
     const centre: Vec = .{ 0, -120, -40 };
     inline for (0..3) |i| {
         frame.sun_view_proj[4 * i ..][0..4].* = .{ x[i], y[i], z[i], 0 };
     }
     frame.sun_view_proj[12..16].* = .{ -dot(x, centre), -dot(y, centre), 0.5 - dot(z, centre), 1 };
-    frame.sun_dir = .{ direction[0], direction[1], direction[2], 0 };
+    frame.sun_dir = .{ direction[0], direction[1], direction[2], @sqrt(dot(at, at)) };
+}
+
+/// Stationary plate samples. The two axes include the p000 basis, a
+/// 40 mm flash radius, and the original 1.84 / 1.49 spread factors.
+pub fn expose(frame: *types.Frame, sample: f32) void {
+    const angle = 2.39996323 * sample;
+    const r = @sqrt(sample / 15.0);
+    const x = scale(.{ 73.56943, -1.28774, -1.68526 }, r * @cos(2.7 * angle));
+    const y = scale(.{ 1.05988, 59.58601, 0.73777 }, r * @sin(2.7 * angle));
+    studioFlash(frame, flash + x + y);
+    const m = &frame.view_proj;
+    inline for (0..4) |i| {
+        m[4 * i] += 1.46 * r * @cos(angle) * frame.viewport[2] * m[4 * i + 3];
+        m[4 * i + 1] -= 1.46 * r * @sin(angle) * frame.viewport[3] * m[4 * i + 3];
+    }
 }
 
 /// Initialize ambient light and the fixed outdoor shadow projection.
 pub fn light(frame: *types.Frame, vertices: []const types.Vertex) void {
     for (&frame.sh, sh) |*out, c| out.* = c ++ .{0};
     frame.params[0] = 1;
-    if (types.studio) return studioFlash(frame, referenceView(0));
+    if (types.studio) return studioFlash(frame, flash);
     const right = normalize(cross(.{ 0, 1, 0 }, sun_dir));
     const up = cross(sun_dir, right);
     var lo: Vec = @splat(std.math.inf(f32));

@@ -1,13 +1,11 @@
 // Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
 // The controls beside him. A press writes into the core's input (see ENGINE.md) or moves the camera.
-import { beforeFrame, input, setAdaptive, turnTo, view } from './avatar.js';
+import { afterFrame, beforeFrame, input, lensSettings, motionBlur, turnTo, view } from './avatar.js';
 
 const MOOD = 11; // index into the input
+const studio = document.documentElement.dataset.portrait === 'claudia';
 const MOODS = [['Smile', 1], ['Grin', 2], ['Surprised', 3], ['Sad', 4], ['Angry', 5], ['Kiss', 6], ['Wink', 7, 700], ['Nod', 8, 1400], ['Shake', 9, 1400]];
 const VIEWS = [['Front', 0], ['Left', -90], ['Right', 90], ['Back', 180], ['Close-up', 0, 2], ['Turn', NaN]];
-if (document.documentElement.dataset.portrait === 'claudia') {
-  VIEWS.push(['Cheek L', -31, 2.85], ['Skin', 0, 3.55], ['Cheek R', 31, 2.85]);
-}
 const TURN = 0.6; // radians per second
 
 const panel = document.querySelector('#panel'), moods = document.querySelector('#moods'), views = document.querySelector('#views');
@@ -24,50 +22,117 @@ function feel(button, mood = 0) {
   input[MOOD] = mood;
   press(moods, button);
 }
-for (const [name, mood, duration] of MOODS) add(moods, name, button => {
+if (!studio) for (const [name, mood, duration] of MOODS) add(moods, name, button => {
   if (input[MOOD] === mood) return feel();
   feel(button, mood);
   if (duration) ending = setTimeout(feel, duration);
 });
 
-let turning;
-function show(button) {
-  cancelAnimationFrame(turning);
-  turning = undefined;
-  press(views, button);
-}
-for (const [name, degrees, zoom = 1] of VIEWS) add(views, name, button => {
-  if (!Number.isNaN(degrees)) {
-    show(button);
-    // Keep the entire lean in view when inspecting the recorded take in profile.
-    const profile = input[12] && Math.abs(degrees) === 90;
-    return turnTo(degrees * Math.PI / 180, 0, profile ? .52 : zoom);
-  }
-  const stop = turning;
-  show(stop ? undefined : button);
-  if (stop) return turnTo(view.yaw, view.pitch, 1);
-  const from = view.yaw;
-  let start;
-  const step = now => {
-    start ??= now;
-    turnTo(from + (now - start) / 1000 * TURN, 0, 1);
-    turning = requestAnimationFrame(step);
-  };
-  turning = requestAnimationFrame(step);
-});
-document.querySelector('canvas').addEventListener('pointerdown', () => show()); // his head is in the user's hands now
-
-panel.open = innerWidth >= 760 && document.documentElement.dataset.portrait !== 'claudia';
-panel.hidden = !input;
-if (input && document.documentElement.dataset.portrait === 'claudia') {
+if (studio && document.documentElement.hasAttribute('data-motion')) {
   const section = document.createElement('section');
-  section.innerHTML = '<h2>Render resolution</h2><div class="line"></div><small></small>';
-  const group = section.querySelector('.line'), info = section.querySelector('small');
-  for (const name of ['Native', 'Auto']) add(group, name, button => {
-    setAdaptive(name === 'Auto');
-    press(group, button);
+  section.innerHTML = '<h2>Motion blur</h2><div class="line" id="shutter"></div>';
+  panel.append(section);
+  const buttons = section.lastElementChild;
+  for (const label of ['Off','On']) add(buttons, label, button => {
+    motionBlur(label === 'On');
+    press(buttons, button);
   });
-  press(group, group.firstElementChild);
+  press(buttons, buttons.lastElementChild);
+}
+
+if (studio && document.documentElement.hasAttribute('data-lens')) {
+  const section = document.createElement('section');
+  section.innerHTML = `<h2>Depth of field</h2>
+    <div class="line" id="dof" role="group" aria-label="Depth of field"></div>
+    <label class="line" for="aperture" style="margin:8px 2px 0">Aperture
+      <output for="aperture" style="text-align:right;color:#ffdfb4"></output></label>
+    <input id="aperture" class="wide" type="range" min="0" step="1" style="accent-color:#ffc36b;cursor:pointer">`;
+  const group = section.querySelector('#dof');
+  const stop = section.querySelector('input'), value = section.querySelector('output');
+  const stops = [1.2,1.4,1.6,1.8,2,2.2,2.5,2.8,3.2,3.5,4,4.5,5,5.6,6.3,7.1,8,9,10,11,13,14,16];
+  const modes = ['off','poisson'];
+  function update() {
+    press(group, group.children[modes.indexOf(lensSettings.mode)]);
+    value.textContent = 'f/' + lensSettings.aperture;
+    stop.setAttribute('aria-valuetext',value.textContent);
+  }
+  for (const [i,label] of ['Off','On'].entries()) add(group,label,() => {
+    lensSettings.mode = modes[i];
+    update();
+  });
+  stop.max = stops.length-1;
+  stop.value = stops.indexOf(lensSettings.aperture);
+  stop.oninput = () => {
+    lensSettings.aperture = stops[stop.valueAsNumber];
+    lensSettings.mode = 'poisson';
+    update();
+  };
+  update();
+  panel.append(section);
+}
+
+if (!studio) {
+  let turning;
+  function show(button) {
+    cancelAnimationFrame(turning);
+    turning = undefined;
+    press(views, button);
+  }
+  for (const [name, degrees, zoom = 1] of VIEWS) add(views, name, button => {
+    if (!Number.isNaN(degrees)) {
+      show(button);
+      return turnTo(degrees * Math.PI / 180, 0, zoom);
+    }
+    const stop = turning;
+    show(stop ? undefined : button);
+    if (stop) return turnTo(view.yaw, view.pitch, 1);
+    const from = view.yaw;
+    let start;
+    const step = now => {
+      start ??= now;
+      turnTo(from + (now - start) / 1000 * TURN, 0, 1);
+      turning = requestAnimationFrame(step);
+    };
+    turning = requestAnimationFrame(step);
+  });
+  document.querySelector('canvas').addEventListener('pointerdown', () => show()); // his head is in the user's hands now
+}
+
+function addFrameRate() {
+  const counter = document.createElement('span');
+  counter.id = 'fps';
+  counter.style.cssText = `position:fixed;top:calc(12px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));
+    padding:6px 10px;border-radius:12px;background:#171412e0;font:600 12px/1.5 system-ui;font-variant-numeric:tabular-nums;
+    z-index:3;pointer-events:none;user-select:none`;
+  panel.before(counter);
+  let since, count;
+  function reset() {
+    since = undefined;
+    count = 0;
+    counter.textContent = '– FPS';
+  }
+  reset();
+  document.addEventListener('visibilitychange', reset);
+  // Count completed render work, even with the controls closed.
+  afterFrame.add(now => {
+    if (document.hidden) return;
+    if (since === undefined) { since = now; return; }
+    count++;
+    const elapsed = now - since;
+    if (elapsed < 500) return;
+    const text = Math.round(count * 1000 / elapsed) + ' FPS';
+    if (counter.textContent !== text) counter.textContent = text;
+    count = 0;
+    since = now;
+  });
+}
+
+panel.open = innerWidth >= 760 && !studio;
+panel.hidden = !input;
+if (input && studio) {
+  const section = document.createElement('section');
+  section.innerHTML = '<h2>Native resolution</h2><small></small>';
+  const info = section.querySelector('small');
   const canvas = document.querySelector('canvas');
   beforeFrame.add(() => {
     if (!panel.open) return;
@@ -76,5 +141,6 @@ if (input && document.documentElement.dataset.portrait === 'claudia') {
     if (info.textContent !== text) info.textContent = text;
   });
   panel.querySelector('summary').after(section);
+  addFrameRate();
   if (document.documentElement.hasAttribute('data-performance')) import('./performance.js');
 }

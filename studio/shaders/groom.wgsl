@@ -1,9 +1,9 @@
 // A static root-to-tip point stream with a shared live head pose.
-// Instance zero draws the clip and interior. Later instances are hair strips.
+// Instance zero draws the clip and backing. Later instances are hair strips.
 struct GroomPose {
   head: mat4x4f,
-  left: vec4f,
-  right: vec4f,
+  params: vec4f,
+  filterParams: vec4f, // x = anti-flicker strength
 }
 struct Point {
   xy: u32,
@@ -12,7 +12,10 @@ struct Point {
 }
 @group(1) @binding(0) var<uniform> pose: GroomPose;
 @group(1) @binding(1) var<storage, read> points: array<Point>;
-override STEPS: u32;
+struct GuideBend { middle: vec4f, end: vec4f, first: vec4f, second: vec4f }
+struct Dynamics { guides: array<GuideBend,192>, slot: array<u32> }
+@group(1) @binding(2) var<storage, read> motion: Dynamics;
+override SHORT: u32;
 override CLIP: u32;
 override SHADOW: bool = false;
 override FINE: bool = false;
@@ -25,56 +28,120 @@ struct StrandOut {
 }
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StrandOut {
-  let index = select(CLIP + (i - 1u) * STEPS + v / 2u, v, i == 0u);
+  let start = select((i - 1u) * 39u, SHORT * 39u + (i - 1u - SHORT) * 150u, i > SHORT);
+  let index = select(CLIP + start + v / 2u, v, i == 0u);
   let p = points[index];
   let rest = vec3f(vec3i(vec3u(p.xy << 16u, p.xy, p.z_width_material << 16u)) >> vec3u(16)) / 128.;
   let kind = (p.z_width_material >> 24u) & 3u;
   let seed = f32(p.z_width_material >> 26u) / 63.;
   let axis = unpack4x8snorm(p.tangent_bend);
-  let t = normalize((pose.head * vec4f(axis.xyz, 0.)).xyz);
-  let swing = mix(pose.left.xyz, pose.right.xyz, smoothstep(-78., 78., rest.x));
-  let pos = (pose.head * vec4f(rest, 1.)).xyz + swing * axis.w;
-  let l = frame.sun_dir.xyz;
+  var x = rest;
+  var tangent = axis.xyz;
+  if (i != 0u) {
+    let g = motion.guides[motion.slot[i]];
+    let f = f32(v / 2u) / select(38.,149.,i > SHORT);
+    let upper = f <= .5;
+    let u = select(2.*f-1.,2.*f,upper);
+    let w = select(vec2f(1.+u*u*(u-2.),u*(.5+u*(1.-.5*u))),
+                   vec2f(u*u*(3.-2.*u),.5*u*u*(u-1.)),upper);
+    let dw = select(vec2f(2.*u*(3.*u-4.),1.+u*(4.-3.*u)),
+                    vec2f(12.*u*(1.-u),u*(3.*u-2.)),upper);
+    // Head-local Z-up metres to the renderer's Y-up millimetres.
+    let toHead = vec3f(1.,1.,-1.);
+    let flex = mix(.13,1.,smoothstep(35.,-80.,rest.y));
+    let offset = (w.x*g.middle.xyz + w.y*g.end.xyz).xzy * toHead;
+    let slope = (dw.x*g.middle.xyz + dw.y*g.end.xyz).xzy * toHead;
+    let link = select(g.second.xyz,g.first.xyz,upper).xzy * toHead;
+    x += 1000.*flex*offset;
+    tangent += flex*slope*dot(link,tangent);
+  }
+  let t = normalize((pose.head * vec4f(tangent, 0.)).xyz);
+  let pos = (pose.head * vec4f(x, 1.)).xyz;
+  let key = key_at(pos);
+  let l = select(select(key.direction, normalize(frame.sun_dir.xyz * frame.sun_dir.w - pos), frame.sh[7].w > .5), frame.sun_dir.xyz, SHADOW);
   let eye = normalize(frame.camera.xyz - pos);
   let light = frame.sun_view_proj * vec4f(pos + l * 1.7, 1.);
   let uvz = light.xyz * vec3f(.5, -.5, 1.) + vec3f(.5, .5, 0.);
   if (i == 0u) {
-    let albedo = select(vec3f(.79, .228, .028), vec3f(.012,.009,.006), kind == 3u);
-    let diffuse = .42 + .6 * abs(dot(t, l));
+    let albedo = select(vec3f(.555, .183, .033), vec3f(.012,.009,.006), kind == 3u);
+    let diffuse = .42 + .6 * key.gain * abs(dot(t, l));
     let shine = pow(abs(dot(normalize(l + eye), t)), 28.) * .043;
-    let c = select(vec3f(.010, .013, .010), albedo * diffuse + shine, kind >= 2u);
+    let c = select(vec3f(.010, .013, .010), albedo * diffuse + shine * key.gain, kind >= 2u);
     return StrandOut(frame.view_proj * vec4f(pos, 1.), c, uvz, vec2f(0.,2.));
   }
   let side = select(-1., 1., (v & 1u) == 1u);
-  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024.;
+  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * select(1., 4., SHADOW);
   let across = cross(t, select(eye, l, SHADOW));
   let acrossUnit = across * inverseSqrt(max(1.e-6, dot(across, across))) * side;
   if (SHADOW) {
-    return StrandOut(frame.sun_view_proj * vec4f(pos + 1.53 * radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec2f(0.));
+    return StrandOut(frame.sun_view_proj * vec4f(pos + radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec2f(0.));
   }
   // Two lobes travelling along the tangent, a pale surface reflection
   // and a wider one tinted by pigment. Variation follows the entire strand.
   let copper = kind == 1u;
   let h = normalize(eye + l * .992);
-  let s = dot(t, h) + (seed - .5) * .083;
-  let primary = (s + select(.055, .30, copper)) * select(11.9, 13., copper);
+  let s = dot(t, h) + (seed - .5) * select(.169,.138,copper);
+  let primary = (s + select(.055, .114, copper)) * select(1.44/.121, 11., copper);
   let secondary = (s - .104) * 7.5;
-  let glint = exp(-primary * primary) * (.145 + seed * seed * 1.62);
+  let seed2 = seed * seed;
+  let glint = exp(-primary * primary) * select(mix(.105, .76, seed2 * seed2), .145 + seed2 * 1.62, copper);
   // The broad reflection in the fill remains visible on the back of the cut.
   let ambientLobe = 9. * (dot(t, eye) + .24 + (seed - .5) * .11);
   let fill = exp(-ambientLobe * ambientLobe) * (.11 + .44 * seed);
   let tint = exp(-secondary * secondary);
-  let dye = select(vec3f(.0145, .017, .011), vec3f(.366, .061, .025), copper);
-  let sheen = select(vec3f(.030, .037, .041), vec3f(1.23, .62, .31), copper);
-  let gloss = select(.86 + .76 * smoothstep(25., 75., rest.y), .10 + .9 * smoothstep(14., 39., rest.y), copper);
-  let col = dye * (.75 + seed * .51 + tint * .6) + sheen * (gloss * glint + select(fill, 0., copper));
-  let r = radius * frame.params.y;
-  let offset = select(radius, (r + .5) / frame.params.y, FINE) * acrossUnit;
+  let dye = select(vec3f(.00430, .00495, .00530), vec3f(.46, .062, .013), copper);
+  let sheen = select(vec3f(.193, .230, .251), vec3f(1.34, .61, .26), copper);
+  let crown = smoothstep(86.,135.,rest.y);
+  let gloss = select(.84 + .14*smoothstep(25.,75.,rest.y) - .73*crown,
+                     .10 + .9*smoothstep(14.,39.,rest.y), copper);
+  // Dark fibres absorb most of the incident light. Let individual
+  // cuticles catch the flash, especially along the outer silhouette.
+  let absorption = select(.017, .35 + .70*seed, copper);
+  let grain = fract(52.982 * fract(dot(rest,vec3f(.0671,.00584,.0231)) + seed));
+  let strand = select(1.,.51,i > SHORT);
+  let pixels = frame.params.y * pose.params.w;
+  let r = radius * pixels;
+  // A sample of grain^4 can change the brightness of a subpixel hair by
+  // an order of magnitude. Fade towards its mean (1/5) before rasterizing,
+  // keeping strand-to-strand variation and both moving specular lobes.
+  let subpixel = 1. - smoothstep(.18, .64, r);
+  let grain2 = grain * grain;
+  let fleck = mix(grain2 * grain2, .2, pose.filterParams.x * subpixel);
+  let highlight = select((.063 + 2.12 * seed2) * (.21 + 4.3*fleck) * strand,
+                         .19 + 3.7 * fleck, copper);
+  // Interactive and playback use a different transfer curve without
+  // the portrait film toe. Keep the same black point on those views.
+  let toe = select(vec3f(.012,.015,.010),vec3f(0.),copper || frame.sh[7].w > .5);
+  let col = toe + dye * absorption * (.75 + seed * .51 + tint * .6 * key.gain)
+          + sheen * (gloss * glint * highlight * key.gain + select(fill * .016, 0., copper));
+  let offset = select(radius, (r + .5) / pixels, FINE) * acrossUnit;
   return StrandOut(frame.view_proj * vec4f(pos + offset, 1.), col, uvz, vec2f(side * (r + .5), r));
 }
 
-@fragment fn fs(in: StrandOut) -> SceneOut {
+fn shade_strand(in: StrandOut) -> vec4f {
   let lit = textureSampleCompareLevel(shadow_map, shadow_samp, in.shadowUV.xy, in.shadowUV.z);
   let a = select(1., saturate(min(in.edge.y * 2., in.edge.y + .5 - abs(in.edge.x))), FINE);
-  return SceneOut(vec4f(in.lit * (.56 + .44 * lit) * a, a), vec4f(0.,0.,0.,a));
+  return vec4f(in.lit * (.56 + .44 * lit) * a, a);
+}
+
+@fragment fn fs_layer(in: StrandOut) -> @location(0) vec4f {
+  return shade_strand(in);
+}
+
+// Transparent hairs must not write Z, but do contribute to the lens.
+// Fragment position.w is reciprocal view distance, including for wisps
+// over an empty backdrop. Blend radius with exactly the colour coverage.
+struct LensStrand {
+  @location(0) color: vec4f,
+  @location(1) radius: vec4f,
+}
+@fragment fn fs_layer_lens(in: StrandOut) -> LensStrand {
+  let c = shade_strand(in);
+  let r = clamp(frame.optics.z*(1.-frame.optics.y*in.clip.w),-frame.optics.w,frame.optics.w);
+  return LensStrand(c,vec4f(r*c.a,0.,0.,c.a));
+}
+
+@fragment fn fs(in: StrandOut) -> SceneOut {
+  let color = shade_strand(in);
+  return SceneOut(color, vec4f(0.,0.,0.,color.a));
 }

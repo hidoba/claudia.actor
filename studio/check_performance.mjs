@@ -1,5 +1,7 @@
 // Check the full take using the same shared buffers as the WebGPU renderer.
 import assert from 'node:assert/strict';
+import { idleSampler } from './idle.js';
+import { autofocus, focusTarget, lensPyramid, optics } from './lens.js';
 import { readFile } from 'node:fs/promises';
 
 const { instance } = await WebAssembly.instantiate(await readFile(process.argv[2]));
@@ -7,6 +9,7 @@ const { memory, avatar_init, avatar_buffer, avatar_buffer_len, avatar_update } =
 avatar_init();
 const original = memory.buffer;
 const buffer = (id, Type = Float32Array) => new Type(original, avatar_buffer(id), avatar_buffer_len(id) / 4);
+const sat = buffer(2);
 const frame = buffer(0), mesh = buffer(1), strands = buffer(5), input = buffer(6);
 const indices = buffer(3, Uint32Array), draws = buffer(4, Uint32Array);
 const shirt = draws.findIndex((material, i) => i % 4 === 0 && material === 5);
@@ -17,6 +20,27 @@ input.set([720, 960]);
 input[9] = 1;
 avatar_update(0);
 const rest = mesh.slice(), span = separation();
+const stage = () => [...frame.slice(0,35), ...frame.slice(36,43), frame[91], frame[95], frame[100]];
+const initial = stage(), eyes = frame.slice(48,56);
+const flashRange2 = () => [0,1,2].reduce((sum,i) =>
+  sum + (frame[36+i]*frame[39] - .5*(frame[48+i]+frame[52+i]))**2, 0);
+assert.ok(Math.abs(frame[91]/flashRange2() - 1) < .00001, 'flash calibrated at the opening pose');
+assert.equal(frame[95], 0);
+assert.ok(Math.abs(frame[0]*360-3120) < .001, 'v10 lens from the first frame');
+// Check corresponding boundary points for gaps throughout the take.
+const join = [];
+for(let j=24414; j<24414+1636; j++) {
+  if(sat[j*4+3]!==16)continue;
+  const p=j*6;
+  let closest=Infinity, match;
+  for(let q=0;q<24414*6;q+=6) {
+    const d=(rest[p]-rest[q])**2+(rest[p+1]-rest[q+1])**2+(rest[p+2]-rest[q+2])**2;
+    if(d<closest){closest=d;match=q;}
+  }
+  join.push([p,match]);
+}
+assert.equal(join.length,96);
+let maxGap=0;
 input[12] = 1;
 function step(n) {
   input[13] = n;
@@ -27,28 +51,373 @@ function step(n) {
   for (const k of [56, 60]) assert.ok(Math.abs(Math.hypot(...frame.subarray(k,k+3)) - 1) < .0001);
 }
 step(0);
+assert.deepEqual(stage(), initial, 'the first frame keeps the lens, light and wall');
+assert.deepEqual(frame.slice(48,56), eyes, 'same head placement as the first frame');
+assert.deepEqual(mesh.slice(top,top+3), rest.slice(top,top+3), 'same shoulder placement');
 const camera = frame.slice(0,16), origin = frame.slice(32,35), opening = mesh.slice();
+// Intersect the actual projected skin triangles at both v10 shoulder columns.
+// The shirt and hair can obscure the skin in the final colour image.
+function shoulderHeights() {
+  const x = new Float32Array(26050), y = new Float32Array(26050);
+  for (let i=0; i<x.length; i++) {
+    const k = i*6;
+    const clip = j => frame[j]*mesh[k]+frame[4+j]*mesh[k+1]+frame[8+j]*mesh[k+2]+frame[12+j];
+    x[i]=360*(1+clip(0)/clip(3));
+    y[i]=480*(1-clip(1)/clip(3));
+  }
+  return [40,680].map(column => {
+    let top = Infinity;
+    for (let k=draws[1]; k<draws[1]+draws[2]; k+=3) {
+      for (let j=0; j<3; j++) {
+        const a=indices[k+j], b=indices[k+(j+1)%3];
+        if ((x[a]<column)===(x[b]<column)) continue;
+        const height=y[a]+(column-x[a])*(y[b]-y[a])/(x[b]-x[a]);
+        if (height>630) top=Math.min(top,height);
+      }
+    }
+    return top;
+  });
+}
+// Top of each shoulder in the 720 x 960 original v10 render (not the
+// later standing solve). The head path and lens are independently locked.
+const shoulderReference = new Map([
+  [0,[750,752]], [20,[742,762]], [40,[747,757]], [87,[754,739]],
+  [133,[753,748]], [166,[756,756]], [184,[742,749]], [190,[729,736]],
+  [194,[724,724]], [200,[724,714]], [204,[730,708]], [208,[733,710]],
+  [218,[738,712]], [230,[741,718]], [239,[741,723]],
+]);
+// Both arm pivots still travel with the ribcage. Their relative separation
+// reflects the recorded upper-arm rotations irrespective of the roll.
+// The fitted deltoids are 9 mm closer to the centre on either side.
+const spanReduction = 2 * 9;
+const spans = new Map([
+  [0,Math.hypot(403.670,.971,3.797)],
+  [87,Math.hypot(397.161,9.569,-71.590)],
+  [218,Math.hypot(403.440,-12.738,5.123)],
+  [239,Math.hypot(403.464,-11.912,5.391)],
+]);
 const head = [], torso = [], gap = [], blink = [];
 for (let n = 0; n < 240; n++) {
   step(n);
+  assert.deepEqual(stage(), initial, 'the lights and exposure stay fixed');
+  if (n === 220) assert.ok(frame[91]/flashRange2() > 1.20, 'lean reaches the brighter part of the flash');
   assert.deepEqual(frame.subarray(0,16), camera);
   assert.deepEqual(frame.subarray(32,35), origin);
   assert.ok(mesh.every(Number.isFinite));
   for (let i = 0; i < strands.length; i++) assert.ok(Number.isFinite(strands[i]));
+  if (shoulderReference.has(n)) {
+    const target = shoulderReference.get(n);
+    const heights = shoulderHeights();
+    for (const [i,y] of heights.entries())
+      assert.ok(Math.abs(y-target[i]) < 4, 'v10 shoulder '+i+' at '+n+' got '+y+' expected '+target[i]);
+  }
+  if (spans.has(n)) {
+    const actual = Math.hypot(...[0,1,2].map(k=>mesh[25892*6+k]-mesh[26041*6+k]));
+    assert.ok(Math.abs(actual - (spans.get(n) - spanReduction)) < .03, 'arm separation at '+n);
+  }
   head.push((frame[50]+frame[54])*.5);
   torso.push(mesh[top+2]);
+  for(const [p,q] of join) maxGap=Math.max(maxGap,Math.hypot(mesh[p]-mesh[q],mesh[p+1]-mesh[q+1],mesh[p+2]-mesh[q+2]));
   gap.push(frame[103]);
   blink.push(frame[75]);
 }
+assert.ok(maxGap < .25, 'face / shoulder separation in mm: '+maxGap);
+console.log('Maximum shoulder seam displacement (mm)',maxGap);
 const range = a => Math.max(...a) - Math.min(...a);
 assert.ok(range(head) > 180 && range(torso) > 110, 'head and torso lean forward');
 assert.ok(range(head.map((v,i) => v-torso[i])) > 45, 'independent motion of the neck');
 assert.ok(gap[0] < 1 && Math.max(...gap) > 8 && range(blink) > .9, 'mouth and eyelids move');
 step(150.25);
-assert.ok(Math.abs(frame[50]*.5 + frame[54]*.5 - (.75*head[150]+.25*head[151])) < .01);
+const depth = () => (frame[50]+frame[54])*.5;
+const expected = (-9*head[149]+111*head[150]+29*head[151]-3*head[152])/128;
+assert.ok(Math.abs(depth()-expected) < .01, 'cubic subframe matches the local trajectory');
+const jumps = [];
+for (let i=1; i<239; i++) {
+  step(i-.05);
+  const a = depth();
+  step(i+.05);
+  jumps.push(Math.abs(depth()+a-2*head[i])/.05);
+}
+assert.ok(jumps.sort((a,b)=>a-b)[225] < .12, 'head velocity remains continuous at pose boundaries');
 step(0);
 assert.deepEqual(mesh, opening, 'seeking is independent of playback history');
 input[12] = 0;
 avatar_update(0);
 assert.deepEqual(mesh, rest, 'live rig restored');
-console.log('Studio playback passed for 240 poses, subframe sampling, seeking and live reset');
+assert.deepEqual(stage(), initial);
+// The visible orbit anchor belongs to the opening pose, even once she leans.
+const skull = buffer(8);
+// Track the same point on each cheek in skull space, even through the lean.
+const cheekVertices = [11414, 16404];
+const cheekPosition = (v, axis) => [0,1,2].reduce((sum,j) =>
+  sum + skull[axis+j]*(mesh[6*v+j]-skull[12+j]),0);
+const restCheeks = cheekVertices.map(v => [cheekPosition(v,4),cheekPosition(v,8)]);
+const pivot = [0,1,2].map(i => skull[12+i] - 30*skull[4+i] - 75*skull[8+i]);
+function project() {
+  const clip = i => pivot.reduce((s,x,j) => s + x*frame[4*j+i], frame[12+i]);
+  return [clip(0)/clip(3), clip(1)/clip(3)];
+}
+const start = project();
+const guide = buffer(7);
+const bytes = await readFile(new URL('./idle.bin',import.meta.url));
+const recording = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset+bytes.byteLength);
+const idle = idleSampler(recording);
+assert.equal(guide.length,136);
+const cycle = new Float32Array(guide.length);
+const breathe = [], pupils = [];
+for (let i=0; i<300; i++) {
+  idle(i/30,cycle);
+  breathe.push(cycle[83]);
+  pupils.push(cycle[84]);
+}
+assert.ok(range(breathe)>.99 && range(pupils)>.04, 'baked breathing and pupil movement');
+// Sample inside the minimum glance and after the maximum possible duration.
+// Check the precomputed glance timing against the live cursor position.
+function glances(yaw, free) {
+  const follow = idleSampler(recording), alone = idleSampler(recording);
+  const a = new Float32Array(guide.length), b = new Float32Array(guide.length);
+  const near = [0,0,yaw,0,1,.9,.4,1], away = [...near.slice(0,7),0];
+  const differences = [];
+  for (let i=0; i<=120; i++) {
+    follow(i/60,a,near,free);
+    alone(i/60,b,away,free);
+    differences.push(Math.abs(a[11]-b[11]));
+  }
+  return differences;
+}
+const gaze = glances(0,true);
+assert.ok(gaze[40] === 0 && gaze[60] > .1 && gaze[120] < .001, 'cursor glance then back to viewer');
+assert.ok(glances(0,false).every(x=>x===0), 'ignore drags');
+assert.ok(glances(1.3,true).every(x=>x===0), 'ignore cursor behind reach');
+// Change only the camera and test the live eye ray separately from the neck.
+// Both samplers use the same recorded motion, without a mouse fixation.
+const tracking = idleSampler(recording), reference = idleSampler(recording);
+const facing = new Float32Array(guide.length), still = new Float32Array(guide.length);
+for (let i=0; i<=360; i++) {
+  const view = [720,960,i<165 ? .56 : -.3,i<165 ? .1 : -.2,1.4];
+  tracking(i/60, facing, view, i>=60 && i!==165);
+  reference(i/60, still, [720,960,0,0,1], true);
+  assert.deepEqual(facing.slice(2,11),still.slice(2,11),'no head or shoulder pursuit during or after orbit');
+}
+input[9] = 3;
+guide.set(still);
+guide[11]=guide[12]=0;
+avatar_update(1/60);
+const skullAtRest = skull.slice(0,16), frontRay = frame[56];
+input[2] = .25;
+avatar_update(0);
+assert.ok(frontRay-frame[56]>.22, 'gaze centre follows the orbit on the same frame');
+assert.deepEqual(skull.slice(0,12),skullAtRest.slice(0,12),'orbit alone never steers the skull');
+input.set([.36,-.18,1.42],2);
+input[9] = 3;
+avatar_update(0);
+const orbit = stage();
+assert.notDeepEqual(orbit,initial);
+assert.ok(project().every((v,i) => Math.abs(v-start[i]) < 1e-5), 'orbit and zoom keep the original pivot');
+const turns = [], lids = [], shoulders = [];
+for (let i=0; i<110; i++) {
+  idle(i/10,guide,input);
+  avatar_update(1/10);
+  assert.deepEqual(stage(), orbit, 'idle leaves the camera and lighting alone');
+  shoulders.push(mesh[25587*6+2] - mesh[25956*6+2]);
+  turns.push(frame[48]);
+  lids.push(frame[75]);
+  for (const [p,q] of join)
+    assert.ok(Math.hypot(mesh[p]-mesh[q],mesh[p+1]-mesh[q+1],mesh[p+2]-mesh[q+2]) < .25, 'idle neck seam');
+}
+assert.ok(range(shoulders)>7 && range(shoulders)<23,'subtle alternating shoulder movement in idle');
+assert.ok(range(turns)>1 && range(lids)>.7, 'recorded idle moves and blinks');
+// Transition directly from the final smile to moving idle at 60 Hz.
+input[12] = 1;
+step(239);
+let previous = frame.slice(48,51);
+for (let i=1; i<=51; i++) {
+  const t = i/51;
+  input[12] = 1 - t*t*t*(10 + t*(-15 + 6*t));
+  idle(11+i/60,guide,input);
+  avatar_update(1/60);
+  assert.deepEqual(stage(), orbit);
+  assert.ok(mesh.every(Number.isFinite));
+  assert.ok(Math.abs(separation()-span) < .001, 'return keeps head rigid');
+  const eye = frame.slice(48,51);
+  assert.ok(Math.hypot(...eye.map((v,k) => v-previous[k])) < 16, 'continuous return');
+  previous = eye;
+  for (const [p,q] of join)
+    assert.ok(Math.hypot(mesh[p]-mesh[q],mesh[p+1]-mesh[q+1],mesh[p+2]-mesh[q+2]) < .25, 'return neck seam');
+}
+for (const mode of [3,0,1]) {
+  input[9] = mode;
+  for (const playing of [0,1,0]) {
+    input[12] = playing;
+    step(207);
+    assert.deepEqual(stage(), orbit, 'playback and return preserve the selected view and light');
+  }
+}
+console.log('Studio playback passed for 240 poses, subframe sampling, seeking, orbit, smooth return and live reset');
+
+// Check the actual studio idle, including all six bridges and the wrap.
+const trackedBytes = await readFile(new URL('./expressions.bin',import.meta.url));
+const tracked = idleSampler(trackedBytes.buffer.slice(trackedBytes.byteOffset,trackedBytes.byteOffset+trackedBytes.byteLength));
+const meta = JSON.parse(trackedBytes.subarray(4,trackedBytes.readUInt32LE(0)).toString());
+assert.equal(meta.version,6);
+assert.equal(meta.regions.length,6);
+const sources = ['ef8621c8','bf702ebf','0470b5c9','e24532e5','644dfa2d','7170e7ac'];
+assert.deepEqual(meta.regions.map(r=>sources.indexOf(r.source)+1),[1,5,2,3,4,6]);
+assert.deepEqual(meta.regions.map(r=>r.start),[0,24,24,24,24,24]);
+assert.equal(meta.regions.reduce((n,r)=>n+r.count,0),2040);
+const {count,duration}=meta.clips[0];
+assert.equal(count,2152);
+assert.equal(duration,count/24);
+input.set([720,960,0,0,1]);
+input[9]=3;
+input[12]=0;
+const recordedLids=[], recordedLip=[], recordedTorso=[], relativeHeight=[];
+let seam=0;
+const lengths=[];
+const pelvis=[-4.81148148,-709.14697266,-21.04709625];
+// Identify poses by upload number and raw frame so a new edit keeps checking
+// the same expressions, regardless of lead-in trims or transition lengths.
+function at(take,frame) {
+  const r = meta.regions.find(r => r.source===sources[take-1]);
+  assert.ok(frame>=r.start && frame<r.start+r.count);
+  return r.offset+frame-r.start;
+}
+const contactFrames=new Set([60,144,192,288,at(2,172),at(2,244),at(3,32),at(3,183),at(3,200),
+  at(5,260),at(6,120),at(6,144),at(6,318)]);
+const compression=at(3,42), heldSmile=at(3,344);
+const lipChecks=new Set([151,154,at(2,59),at(2,65),compression,at(4,225)]);
+const wideSmiles=new Set([at(2,157),at(2,162),at(3,294),at(3,301),at(3,307)]);
+const releaseStart=at(3,319), releaseEnd=at(4,24);
+const shift=at(2,100), tuck=at(2,181), glanceUp=at(4,205), lastSmile=at(6,240);
+const chestDepth=[];
+for(let i=0;i<count;i++){
+  const t=i/24;
+  tracked(t,guide,input,false);
+  assert.ok(guide.every(Number.isFinite));
+  assert.equal(guide[85],1);
+  assert.equal(guide[83],0, 'tracked body never scales');
+  const lumbar=Math.hypot(...pelvis.map((x,j)=>guide[90+j]-x));
+  assert.ok(Math.abs(lumbar-Math.hypot(240,55))<.001 && Math.abs(guide[90]-pelvis[0])<.001,'fixed pelvis at '+i);
+  if(contactFrames.has(i)) assert.ok(Math.hypot(guide[11]-guide[127],guide[12]-guide[128])<.11,'lens contact at '+i);
+  if(i===shift) assert.ok(guide[68]>.5,'asymmetric mouth shift');
+  if(i===tuck) assert.ok(Math.min(guide[59],guide[61])>1.45,'lower lip tuck');
+  if(i===heldSmile) assert.equal(guide[131],1,'relaxed lips during the held smile');
+  if(i<releaseStart || i>=releaseEnd) assert.equal(guide[131],0,'lip release stays in take three');
+  if(i===glanceUp) assert.ok(guide[12]>.4,'second upward glance');
+  for(const k of [90,97,104]) {
+    const length=Math.hypot(...[0,1,2].map(j=>guide[k+j+7]-guide[k+j]));
+    if (!i) lengths[k]=length;
+    assert.ok(Math.abs(length-lengths[k])<.001,'fixed bone lengths at '+i);
+  }
+  chestDepth.push(guide[113]);
+  avatar_update(1/24);
+  assert.deepEqual(stage(),initial);
+  assert.ok(Math.abs(separation()-span)<.001, 'rigid head through the idle');
+  // Head-local width at the two lip commissures, independent of orbit and roll.
+  const cornerWidth = Math.abs([0,1,2].reduce((sum,j) =>
+    sum + skull[j]*(mesh[9271*6+j]-mesh[8029*6+j]),0));
+  assert.ok(cornerWidth < 70.1, 'bounded smile at '+i);
+  for (const [k,v] of cheekVertices.entries()) {
+    const advance = cheekPosition(v,8)-restCheeks[k][1];
+    assert.ok(advance < 7, 'cheek projects too far on side '+k+' at '+i);
+    if (i===compression) {
+      assert.ok(advance > 3 && advance < 5, 'natural cheek depth during compression');
+      assert.ok(cheekPosition(v,4)-restCheeks[k][0] > 11, 'smile still lifts the cheek');
+      assert.ok(frame[108+k] > .9 && frame[110+k] > .3, 'smiling eye wrinkle drivers retained');
+    }
+  }
+  if (lipChecks.has(i)) {
+    // At small openings the dry lower lip must sit in front of the incisors.
+    // Compare the lip pad to the enamel along the head-local forward axis.
+    const local = (v,axis) => skull[axis]*mesh[v*6] + skull[axis+1]*mesh[v*6+1] + skull[axis+2]*mesh[v*6+2];
+    const pad = 8325, x = local(pad,0);
+    const mouth = draws.findIndex((m,k) => k%4===0 && m===3);
+    let front = -Infinity;
+    for (let k=draws[mouth+1], end=k+draws[mouth+2]; k<end; ++k) {
+      const v = indices[k];
+      if (Math.abs(local(v,0)-x) < 1.5) front = Math.max(front,local(v,8));
+    }
+    assert.ok(Number.isFinite(front) && local(pad,8) > front + .45, 'lower lip clearance at '+i);
+  }
+  if (i===151) assert.ok(frame[103]>4 && frame[103]<6.5, 'partial smile opens at the centre');
+  if (wideSmiles.has(i))
+    assert.ok(cornerWidth>67, 'frontal smile stays wide through occlusion at '+i);
+  if (i===227 || i===251 || i===lastSmile) assert.ok(cornerWidth > 61, 'full smile retained at '+i);
+  if (i===227) assert.ok(guide[132] > guide[134]+1, 'independent corner travel at the turn');
+  if (i===0 || i===heldSmile) assert.ok(guide.slice(132).every(x=>Math.abs(x)<.001), 'small smile unchanged');
+  recordedLids.push(guide[13]);
+  recordedLip.push(frame[103]);
+  recordedTorso.push(mesh[top+2]);
+  relativeHeight.push(frame[49]-mesh[25587*6+1]);
+  for(const [p,q] of join) seam=Math.max(seam,Math.hypot(mesh[p]-mesh[q],mesh[p+1]-mesh[q+1],mesh[p+2]-mesh[q+2]));
+  if(i%30===0) assert.ok(mesh.every(Number.isFinite));
+}
+assert.ok(range(recordedLids)>.97 && range(recordedLip)>6);
+console.log('Shirt depth, skull depth and relative shoulder travel (mm)',range(recordedTorso),range(chestDepth),range(relativeHeight));
+assert.ok(range(recordedTorso)>230 && range(recordedTorso)<425 && range(relativeHeight)>18);
+assert.ok(range(chestDepth)>300 && range(chestDepth)<440,'controlled lean');
+const closest=chestDepth.indexOf(Math.max(...chestDepth));
+assert.ok(closest>=meta.regions[1].offset && closest<meta.regions[1].offset+meta.regions[1].count, 'close lean in second take');
+assert.ok(seam<.25,'no gaps at the new idle neck seam');
+for (const {offset,count:n} of meta.regions) {
+  for (const edge of [offset,offset+n]) {
+    const t=edge/24, a=guide.slice(),b=guide.slice();
+    tracked((duration+t-1e-5)%duration,a,input,false);
+    tracked(t+1e-5,b,input,false);
+    assert.ok(a.every((x,j)=>Math.abs(x-b[j])<.02),'continuous bridge at '+edge);
+  }
+}
+tracked(0,guide,input,false);
+const firstIdle=guide.slice();
+tracked(duration,guide,input,false);
+assert.deepEqual(guide,firstIdle);
+avatar_update(0);
+const headBefore=skull.slice(0,16), gazeBefore=frame[56];
+input[2]=.23;
+avatar_update(0);
+assert.deepEqual(skull.slice(0,16),headBefore);
+assert.ok(Math.abs(frame[56]-gazeBefore)>.12);
+console.log('Six expression takes passed',count,'frames. Maximum seam in mm',seam);
+
+// A mip view must fit its parent even at odd and minimal canvas sizes.
+assert.deepEqual(lensPyramid(1919,1079,26.975),{w:959,h:539,levels:4});
+assert.deepEqual(lensPyramid(320,160,4),{w:160,h:80,levels:2});
+assert.deepEqual(lensPyramid(1,1,.025),{w:1,h:1,levels:1});
+
+// Resolve the iris in the posed camera, including both profile directions.
+function lensPose(index, yaw) {
+  input[2] = yaw;
+  tracked(index/24,guide,input,false);
+  avatar_update(1/24);
+  return focusTarget(frame,skull);
+}
+const axial = (x,y,z) => frame[3]*x + frame[7]*y + frame[11]*z + frame[15];
+for (const yaw of [0,Math.PI/2,-Math.PI/2]) {
+  const focus = lensPose(0,yaw);
+  const irises = [48,52].map(i=>axial(...[0,1,2].map(j=>frame[i+j]+10*frame[i+j+8])));
+  assert.ok(Math.abs(focus-Math.min(...irises))<.001,'near iris at yaw '+yaw);
+}
+function blurBehind(distance,stop) {
+  optics(frame,distance,stop,1);
+  return frame[114]*(1-frame[113]/(distance+100));
+}
+const openFocus = lensPose(0,0), normalBlur = blurBehind(openFocus,2.8);
+assert.ok(Math.abs(blurBehind(openFocus,1.4)/normalBlur-2)<.001);
+const closeFocus = lensPose(closest,0);
+assert.ok(blurBehind(closeFocus,2.8)>normalBlur*1.5,'focus falls off faster in the lean');
+for (const hz of [30,60,120]) {
+  const follow = autofocus();
+  assert.ok(Math.abs(follow(openFocus,0)-openFocus)<.001);
+  for (let i=1;i<=hz/3;i++) {
+    const next = follow(closeFocus,1000*i/hz);
+    if (i===1) assert.ok(next>openFocus-40,'no instantaneous pull');
+    if (i===hz/3) assert.ok(next>closeFocus && next<closeFocus+20,'settled focus');
+  }
+}
+// Leave shadow space in front of the fringe during the closest lean.
+const fringeZ = [0,1,2].reduce((z,j)=>z+frame[18+4*j]*(skull[12+j]+80*skull[8+j]),frame[30]);
+assert.ok(fringeZ>.04 && fringeZ<1,'fringe inside flash shadow volume');
+lensPose(closest,Math.PI);
+let nearestSkin = Infinity;
+for(let i=0;i<6*26050;i+=6) nearestSkin = Math.min(nearestSkin,axial(mesh[i],mesh[i+1],mesh[i+2]));
+assert.ok(nearestSkin>frame[112] && nearestSkin-frame[112]<2.1,'rear shoulders inside skin coverage range');

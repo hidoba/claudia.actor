@@ -124,6 +124,28 @@ def joints(base, positions):
     return np.column_stack(rows)
 
 
+def enamel(track):
+    # Studio169 material curves from Oral165. The lighting adjustments
+    # are part of the take, separate from the reconstructed jaw pose.
+    rows = []
+    for i in range(COUNT):
+        f = track[f"p{i:03}"]
+        assert f["source_frame"] == i
+        def value(key):
+            return f["face"].get("CTRL_expressions_"+key, 0)
+        def pair(key):
+            return (value(key+"L")+value(key+"R"))*.5
+        reveal = np.clip((pair("mouthCornerPull")-.32)/.65,0,1)
+        opened = np.clip((value("jawOpen")-.155)/.15,0,1)
+        rounded = np.clip((pair("mouthLipsPurseU")-.17)/.22,0,1)
+        bounce = f.get("dental_bounce",0)
+        shade = f.get("dental_shade",0)
+        rows.append([1.018+.056*reveal-.047*opened-.075*rounded+.16*bounce-shade,
+                     1.63-.43*reveal+.07*opened+.39*rounded-.57*bounce])
+    assert np.isfinite(rows).all()
+    np.asarray(rows,"<f4").tofile(ROOT / "core/enamel.bin")
+
+
 def pack(studio, runtime):
     with zipfile.ZipFile(studio / "Claudia-Studio-Fixed-Camera-Motion.zip") as z:
         def entry(name):
@@ -137,6 +159,7 @@ def pack(studio, runtime):
         with np.load(io.BytesIO(z.read("gnm-keyframes.npz"))) as gnm:
             assert np.array_equal(gnm["frame"], np.arange(0, COUNT, 3))
             assert np.isfinite(gnm["expression"]).all()
+    enamel(original)
     track = [solve["track"][f"p{i:03}"] for i in range(COUNT)]
     assert len(poses) == COUNT and solve["fps"] == FPS and solve["size"] == [720, 960]
     for i, (t, p) in enumerate(zip(track, poses)):
