@@ -484,14 +484,14 @@ def solve(folder,tag):
         kiss=window(108,143,3)
         gather=sat((50-wide)/17)
         # The corners start smiling before the centre has relaxed.
-        gather=np.maximum(gather,.38*window(130,143,4))
+        gather=np.maximum(gather,.43*window(130,144,4))
         peak=sat((smooth(measure(17,0,vertical))-20)/3.5)
         # Two closed poses on Claudia's rig. Roll the upper lip out and
         # advance the lower lip with the jaw instead of pressing them flat.
         for channels,hold,attack in (
-            ([21,22],.90,.95), ([23],.20,.31), ([42],.18,.13),
-            ([49,51],.10,.165), ([50,52],-.30,-.235),
-            ([53,54],-.21,-.29), ([55,56],1.,1.), ([57,58],-.62,-.67),
+            ([21,22],.90,.95), ([23],.20,.31), ([42],.24,.22),
+            ([49,51],.084,.15), ([50,52],-.321,-.262),
+            ([53,54],-.21,-.29), ([55,56],1.,1.), ([57,58],-.49,-.50),
             ([60,62],-.35,-.36), ([63,64],.65,.51)):
             curve=gather*(hold+(attack-hold)*peak)
             target(channels,curve[:,None],kiss)
@@ -563,6 +563,12 @@ def solve(folder,tag):
     # Suppress single-frame corner pops, without filtering blinks or gaze.
     g[:,lower]=smooth(g[:,lower],.78)
     fit_corners(g,tag,p,gnm,enamel)
+    if tag=='bf702ebf':
+        # The seam stays broader than the centre of the pucker. Retain the
+        # forward roll and move the corners separately as the smile returns.
+        g[:,132:136:2]-=3.35*smooth(kiss*gather*ease((141-t)/10))[:,None]
+        up=.55*gather+3.4*ease((t-121)/16)
+        g[:,133:136:2]+=smooth(up*window(111,146,5))[:,None]
     # At the first turn the incisors appear before the smile reaches the
     # cheeks. Drive separation from the measured inner gap.
     if tag=='ef8621c8':

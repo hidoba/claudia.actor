@@ -331,7 +331,7 @@ for(let i=0;i<count;i++){
     sum + skull[j]*(mesh[9271*6+j]-mesh[8029*6+j]),0));
   assert.ok(cornerWidth < 70.1, 'bounded smile at '+i);
   if (i===kiss) {
-    assert.ok(cornerWidth > 28 && cornerWidth < 33, 'corners gather into a kiss');
+    assert.ok(cornerWidth > 37 && cornerWidth < 40, 'kiss keeps the lip corners apart');
     assert.ok(headLocal(12268,8)>21 && headLocal(8891,8)>19, 'both lips project forward');
     const seamGap = headLocal(18638,4)-headLocal(8442,4);
     assert.ok(seamGap > -.9 && seamGap < 0, 'lip contact without crushing the lower lip');
