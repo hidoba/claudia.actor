@@ -3,7 +3,7 @@
 struct GroomPose {
   head: mat4x4f,
   params: vec4f,
-  filterParams: vec4f, // x = anti-flicker strength
+  filterParams: vec4f, // x = anti-flicker strength, y = density compensation
 }
 struct Point {
   xy: u32,
@@ -34,14 +34,17 @@ struct StrandOut {
   let index = select(CLIP + start + v / 2u, v, i == 0u);
   let p = points[index];
   let rest = vec3f(vec3i(vec3u(p.xy << 16u, p.xy, p.z_width_material << 16u)) >> vec3u(16)) / 128.;
-  let kind = (p.z_width_material >> 24u) & 3u;
-  let seed = f32(p.z_width_material >> 26u) / 63.;
+  // The accessory still stores its material in the vertex.
+  let strandBinding = motion.slot[i];
+  let material = select(strandBinding >> 8u, p.z_width_material >> 24u, i == 0u);
+  let kind = material & 3u;
+  let seed = f32(material >> 2u) / 63.;
   let axis = unpack4x8snorm(p.tangent_bend);
   var x = rest;
   var tangent = axis.xyz;
   if (i != 0u) {
-    let g = motion.guides[motion.slot[i]];
-    let f = f32(v / 2u) / f32(select(SHORT_POINTS,LONG_POINTS,i > SHORT)-1u);
+    let g = motion.guides[strandBinding & 255u];
+    let f = f32(((p.tangent_bend >> 16u) & 0xff00u) | (p.z_width_material >> 24u)) / 65535.;
     let upper = f <= .5;
     let u = select(2.*f-1.,2.*f,upper);
     let w = select(vec2f(1.+u*u*(u-2.),u*(.5+u*(1.-.5*u))),
@@ -72,7 +75,8 @@ struct StrandOut {
     return StrandOut(frame.view_proj * vec4f(pos, 1.), c, uvz, vec2f(0.,2.));
   }
   let side = select(-1., 1., (v & 1u) == 1u);
-  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * select(1., 4., SHADOW);
+  let width = select(pose.filterParams.y, 1., i > SHORT);
+  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * width * select(1., 4., SHADOW);
   let across = cross(t, select(eye, l, SHADOW));
   let acrossUnit = across * inverseSqrt(max(1.e-6, dot(across, across))) * side;
   if (SHADOW) {

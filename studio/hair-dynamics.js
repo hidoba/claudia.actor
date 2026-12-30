@@ -103,9 +103,9 @@ export function createHangingHair(hair, pose, rotations) {
 }
 
 
-// Map the densely sampled WebGPU bob to hanging guides. Group by azimuth,
+// Map the spline controls to hanging guides. Group by azimuth,
 // cut height and root height so neighbouring strands bend together.
-export function bobDynamics(blob, shortPoints = 39, longPoints = 150) {
+export function bobDynamics(blob, shortPoints, longPoints) {
   const [,short,long,clip] = new Uint32Array(blob,0,4);
   const xyz = new Int16Array(blob,16);
   const count = 16*6*2;
@@ -119,16 +119,16 @@ export function bobDynamics(blob, shortPoints = 39, longPoints = 150) {
     dst[j+2] += xyz[p+1]/128000;
   }
   for(let i=1, p=6*clip;i<=short+long;i++){
-    const n=i<=short?shortPoints:longPoints, tip=p+6*(n-1);
+    const n=i<=short?shortPoints:longPoints, tip=p+4*(n-1);
     const sector = Math.floor(8 + 8/Math.PI*Math.atan2(xyz[tip],xyz[tip+2]+96*128))%16;
     const row = Math.min(5,Math.max(0,Math.floor((xyz[tip+1]/128+174)/34)));
     const g = sector + row*16 + (xyz[p+1]<72*128 ? 96 : 0);
     slots[i]=g;
     members[g]++;
     add(rootTip,g*6,p);
-    add(restJoint,g*3,p+6*Math.floor(n/2));
+    add(restJoint,g*3,p+4*Math.floor(n/2));
     add(rootTip,g*6+3,tip);
-    p+=6*n;
+    p+=4*n;
   }
   for(let i=0;i<count;i++){
     if (!members[i]) continue;

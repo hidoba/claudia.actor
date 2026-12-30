@@ -169,7 +169,17 @@ assert.deepEqual(pose, fixed);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
 
 if (process.argv[3]) {
-  const { hairBudget, compactGroom } = await import('./groom.js');
+  const { hairBudget, startupDensity, sampleGroom, trimBobTips } = await import('./groom.js');
+  const strands = startupDensity();
+  assert.equal(strands.percent, 100);
+  assert.equal(startupDensity(25).percent, 100);
+  assert.deepEqual(strands.levels, [30, 50, 75, 100]);
+  for (const n of strands.levels) {
+    assert.equal(startupDensity(n).percent, n);
+    strands.select(n);
+    strands.select(45);
+    assert.equal(strands.percent, n);
+  }
   assert.equal(hairBudget(.5)(0,0), .5, 'phone starts at half resolution before timing data arrives');
   const budget = hairBudget();
   let time = 0, resolution;
@@ -224,9 +234,10 @@ if (process.argv[3]) {
   const data = await readFile(process.argv[3]);
   const { bobDynamics } = await import('./hair-dynamics.js');
   const full = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-  const dynamics = bobDynamics(full);
-  const phone = compactGroom(full);
-  const small = bobDynamics(phone,11,23);
+  const mobile = await readFile(process.argv[4]);
+  const phone = mobile.buffer.slice(mobile.byteOffset, mobile.byteOffset + mobile.byteLength);
+  const dynamics = bobDynamics(full,19,41);
+  const small = bobDynamics(phone,13,29);
   assert.deepEqual(small.slots, dynamics.slots, 'same guide for every strand');
   for (const pose of samples) small.advance(pose);
   const lag = Math.max(...samples.map(s => dynamics.advance(s)));
@@ -241,26 +252,34 @@ if (process.argv[3]) {
     assert.ok(Math.abs(dynamics.advance(p)-settled) < 1e-5, 'stationary head settles');
   }
   assert.ok(dynamics.values.every(Number.isFinite));
-  assert.equal(data.toString('ascii', 0, 4), 'BOB2');
-  const n = data.readUInt32LE(4), wisps = data.readUInt32LE(8), clip = data.readUInt32LE(12);
-  assert.deepEqual([...new Uint32Array(phone,0,4)], [0x33424f42,n,wisps,clip]);
-  assert.equal(phone.byteLength,16+12*(clip+n*11+wisps*23));
-  assert.ok(Buffer.from(phone,16,12*clip).equals(data.subarray(16,16+12*clip)), 'same clip and pin');
-  assert.deepEqual([n,wisps], [91461,7299+426]);
-  const points = n * 39 + wisps * 150;
-  assert.ok(clip > 0 && clip % 3 === 0);
-  assert.equal(data.length, 16 + 12 * (clip + points));
-  const kinds = new Set();
-  for (let i = 0; i < clip + points; i++) {
-    const off = 16 + i * 12;
-    const kind = data[off+7] & 3;
-    kinds.add(kind);
-    if (i < clip) continue;
-    assert.ok(kind < 2);
-    const norm = Math.hypot(data.readInt8(off+8), data.readInt8(off+9), data.readInt8(off+10));
-    assert.ok(Math.abs(norm - 127) < 1);
-    if ((i - clip < n * 39 ? (i - clip) % 39 : (i - clip - n * 39) % 150) === 0) assert.equal(data[off+11], 0, 'anchored root');
+  const [,n,wisps,clip] = new Uint32Array(full,0,4);
+  assert.deepEqual([n,wisps,clip], [91461,7725,1344]);
+  assert.ok(mobile.subarray(16,16+12*clip).equals(data.subarray(16,16+12*clip)), 'same clip and pin');
+  function checkCut(blob, magic, controls, points, hair) {
+    assert.deepEqual([...new Uint32Array(blob,0,4)], [magic,n,wisps,clip]);
+    assert.equal(blob.byteLength,16+12*clip+8*(n*controls[0]+wisps*controls[1]));
+    const out = new ArrayBuffer(12*(clip+n*points[0]+wisps*points[1]));
+    sampleGroom(blob, out, controls, points, hair.slots);
+    trimBobTips(out, blob, points, hair.slots);
+    assert.ok(Buffer.from(out,0,12*clip).equals(data.subarray(16,16+12*clip)));
+    const axis = new Int8Array(out), bytes = new Uint8Array(out);
+    const kinds = new Set();
+    for (let i=0; i<clip; i++) kinds.add(bytes[i*12+7] & 3);
+    let at = clip*12;
+    for (let i=1; i<=n+wisps; i++) {
+      kinds.add((hair.slots[i] >> 8) & 3);
+      assert.equal(bytes[at+7] | bytes[at+11]<<8, 0, 'anchored root');
+      for (let j=0; j<points[+(i>n)]; j++,at+=12) {
+        const x=axis[at+8], y=axis[at+9], z=axis[at+10];
+        assert.ok(Math.abs(Math.sqrt(x*x+y*y+z*z)-127)<1, 'unit tangent');
+      }
+      assert.equal(bytes[at-5] | bytes[at-1]<<8, 65535, 'complete tip');
+    }
+    assert.equal(at, out.byteLength);
+    assert.deepEqual(kinds, new Set([0,1,2,3]), 'black hair, copper, star and pin');
+    console.log('Studio cut passed with', n+wisps, 'curves and', out.byteLength, 'ribbon bytes');
   }
-  assert.equal(kinds.size, 4, 'black hair, copper, star and pin');
-  console.log('Studio cut passed with', n + wisps, 'curves and', points, 'points');
+  checkCut(full, 0x36424f42, [19,41], [55,81], dynamics);
+  checkCut(phone, 0x37424f42, [13,29], [15,23], small);
+  assert.deepEqual(small.slots, dynamics.slots, 'same strand materials and motion guides');
 }

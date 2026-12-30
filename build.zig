@@ -41,6 +41,7 @@ pub fn build(b: *std.Build) void {
     }
     if (hair) {
         _ = site.addCopyFile(b.path("studio/groom.bin"), "groom.bin");
+        _ = site.addCopyFile(b.path("studio/groom-mobile.bin"), "groom-mobile.bin");
         _ = site.addCopyFile(b.path("studio/motion.js"), "motion.js");
         _ = site.addCopyFile(b.path("studio/lens.js"), "lens.js");
         _ = site.addCopyFile(b.path("studio/shaders/lens.wgsl"), "shaders/lens.wgsl");
@@ -70,7 +71,10 @@ pub fn build(b: *std.Build) void {
     if (claudia) {
         const check = b.addSystemCommand(&.{ "node", "studio/check.mjs" });
         check.addFileArg(wasm.getEmittedBin());
-        if (hair) check.addFileArg(b.path("studio/groom.bin"));
+        if (hair) {
+            check.addFileArg(b.path("studio/groom.bin"));
+            check.addFileArg(b.path("studio/groom-mobile.bin"));
+        }
         test_step.dependOn(&check.step);
     }
     if (performance) {

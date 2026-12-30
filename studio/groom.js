@@ -59,49 +59,44 @@ export function hairBudget(initial = 1) {
 
 import { bobDynamics } from './hair-dynamics.js';
 
-const fullSamples = [39, 150], compactSamples = [11, 23];
-const BOB2 = 0x32424f42, BOB3 = 0x33424f42;
+// Eight bytes per control. The last byte holds a material at the root
+// and the motion coordinate at subsequent knots.
+const fullSamples = [19, 41], compactSamples = [13, 29];
+const BOB6 = 0x36424f42, BOB7 = 0x37424f42;
 
-// Keep every strand, its root, tip, midpoint, material and guide assignment.
-// Only the number of longitudinal samples changes. Points are three packed u32s.
-export function compactGroom(source) {
-  const [magic, count, wisps, clip] = new Uint32Array(source, 0, 4);
-  if (magic !== BOB2 || source.byteLength !== 16 + 12*(clip + count*fullSamples[0] + wisps*fullSamples[1]))
-    throw Error('Invalid source groom');
-  const src = new Uint32Array(source);
-  const out = new Uint32Array(4 + 3*(clip + count*compactSamples[0] + wisps*compactSamples[1]));
-  let offset = 4 + 3*clip, dest = offset;
-  out.set(src.subarray(0, offset));
-  out[0] = BOB3;
-  for (const [group, strands] of [count, wisps].entries()) {
-    const n = fullSamples[group], m = compactSamples[group];
-    const offsets = Array.from({length:m}, (_,j) => 3*Math.round(j*(n-1)/(m-1)));
-    for (let i=0; i<strands; i++,offset+=3*n) {
-      for (let j=0; j<m; j++) {
-        const k = offset + offsets[j];
-        out[dest++] = src[k];
-        out[dest++] = src[k+1];
-        out[dest++] = src[k+2];
-      }
-    }
-  }
-  return out.buffer;
+// Retain the manual selection across WebGPU device recovery.
+export function startupDensity(requested) {
+  const levels = [30, 50, 75, 100];
+  let percent = levels.includes(requested) ? requested : 100;
+  return {
+    levels,
+    get percent() { return percent },
+    select(value) {
+      if (levels.includes(value)) percent = value;
+    },
+  };
 }
 
-// The cut and guide assignments are immutable. Only the guide bends change.
+const strandChoice = startupDensity(Number(new URLSearchParams(globalThis.location?.search).get('strands')));
+
 export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile }) {
-  let blob = await packet.arrayBuffer();
-  // Local Zig builds ship just the full groom. Pages precomputes the smaller file.
-  if (mobile && new Uint32Array(blob,0,1)[0] === BOB2) blob = compactGroom(blob);
+  const blob = await packet.arrayBuffer();
   const [magic, count, wisps, clip] = new Uint32Array(blob, 0, 4);
-  const [shortPoints, longPoints] = mobile ? compactSamples : fullSamples;
-  if (magic !== (mobile ? BOB3 : BOB2) || !count || !wisps || !clip || clip % 3 ||
-      blob.byteLength !== 16 + (count * shortPoints + wisps * longPoints + clip) * 12) throw Error('Invalid studio cut');
+  const controls = mobile ? compactSamples : fullSamples;
+  const [n,m] = controls;
+  if (magic !== (mobile ? BOB7 : BOB6) || !count || !wisps || !clip || clip % 3 ||
+      blob.byteLength !== 16 + clip*12 + (count*n + wisps*m)*8) throw Error('Invalid studio cut');
+  const hair = bobDynamics(blob, n, m);
+  // Sample once at load. Only draw ranges change when selecting a density.
+  const samples = mobile ? [15, 23] : [55, 81];
+  const [shortPoints,longPoints] = samples;
   const data = device.createBuffer({ label: 'Bob, copper fringe and clip',
-    size: blob.byteLength - 16, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true });
-  new Uint8Array(data.getMappedRange()).set(new Uint8Array(blob, 16));
+    size: (clip + count*shortPoints + wisps*longPoints)*12,
+    usage: GPUBufferUsage.STORAGE, mappedAtCreation: true });
+  const ribbons = data.getMappedRange();
+  sampleGroom(blob, ribbons, controls, samples, hair.slots);
+  trimBobTips(ribbons, blob, samples, hair.slots);
   data.unmap();
-  const hair = bobDynamics(blob, shortPoints, longPoints);
   const dynamics = device.createBuffer({label: 'Hanging bob guides and strand slots',
     size: hair.values.byteLength + hair.slots.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
   device.queue.writeBuffer(dynamics,hair.values.byteLength,hair.slots);
@@ -181,6 +176,39 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   document.querySelector('#groom-filter')?.remove();
   section.after(smoothing);
 
+  // The source is spatially shuffled within each class. Draw nested prefixes
+  // so switching detail does not move retained strands or reassign guides.
+  const solidPool = Math.ceil(count * .62);
+  const {levels} = strandChoice;
+  const density = document.createElement('section');
+  density.id = 'groom-strands';
+  density.innerHTML = '<h2>Hair strands</h2><div class="line" role="group" aria-label="Hair strands"></div><small aria-live="polite"></small>';
+  const row = density.querySelector('div');
+  let solidCount, fineCount, wispCount, widthScale;
+  function syncStrands() {
+    const { percent } = strandChoice;
+    const fraction = percent / 100;
+    const total = Math.round((count + wisps) * fraction);
+    solidCount = Math.round(solidPool * fraction);
+    wispCount = Math.round(wisps * fraction);
+    fineCount = total - solidCount - wispCount;
+    // Keep fine flyaways thin. At full density every ribbon has its native width.
+    widthScale = 1 / Math.sqrt(fraction);
+    density.querySelector('small').textContent = total.toLocaleString('en-US') + ' strands';
+    for (const b of row.children) b.setAttribute('aria-pressed', Number(b.value) === percent);
+  }
+  for (const percent of levels) {
+    const b = document.createElement('button');
+    b.textContent = percent + '%';
+    b.value = percent;
+    b.type = 'button';
+    b.onclick = () => { strandChoice.select(percent); syncStrands() };
+    row.append(b);
+  }
+  syncStrands();
+  document.querySelector('#groom-strands')?.remove();
+  section.after(density);
+
   function stripsFor(pass, points, count, first) {
     // Bound the vertex workload of individual draws on the phone.
     const batch = mobile ? 2048 : count;
@@ -191,11 +219,10 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     pass.setBindGroup(1, group);
     pass.draw(clip);
     pass.setPipeline(core);
-    const solid = Math.ceil(count * .62);
-    stripsFor(pass, shortPoints, solid, 1);
+    stripsFor(pass, shortPoints, solidCount, 1);
     pass.setPipeline(veil);
-    stripsFor(pass, shortPoints, count - solid, 1 + solid);
-    stripsFor(pass, longPoints, wisps, 1 + count);
+    stripsFor(pass, shortPoints, fineCount, 1 + solidPool);
+    stripsFor(pass, longPoints, wispCount, 1 + count);
   }
 
   // Only allocate a separate layer for resampling or filtering. At native
@@ -253,6 +280,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       // Even at native resolution DOF needs the fine strands' opacity.
       const separate = !plate && (forLens || factor < 1 || filter !== 0);
       head[20] = plate ? 0 : strengths[filter];
+      head[21] = widthScale;
       resize(separate ? x : 0, separate ? y : 0, forLens);
       if (!plate) {
         const text = x+' × '+y+' px · '+Math.round(100*scale)+'% render scale';
@@ -266,8 +294,8 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     shadow(pass) {
       pass.setPipeline(shadow);
       pass.setBindGroup(1, group);
-      stripsFor(pass, shortPoints, Math.ceil(count / 5), 1);
-      stripsFor(pass, longPoints, Math.ceil(wisps / 5), 1 + count);
+      stripsFor(pass, shortPoints, Math.ceil((solidCount + fineCount) / 5), 1);
+      stripsFor(pass, longPoints, Math.ceil(wispCount / 5), 1 + count);
     },
     renderLayer(encoder, sceneBindings, vertices, indices, opaque) {
       if (!desc) return;
@@ -295,4 +323,210 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       pass.end();
     },
   };
+}
+
+// Introduce a short, smooth bend in head space. Integrate it along the
+// existing polyline so the direction can change without stretching a fibre.
+function tipNoise(i) {
+  let x = Math.imul(i ^ (i >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+
+function fanTip(pos, axis, root, end, strand) {
+  const reach = 128 * (9 + 3 * tipNoise(strand ^ 0x72b51479));
+  const spread = .07 + .64 * tipNoise(strand ^ 0x4abc8362);
+  const phase = 2*Math.PI*tipNoise(strand ^ 0x25d81afb);
+  const b = end*2 + 8;
+  const inv = 1/Math.hypot(axis[b], axis[b+1], axis[b+2]);
+  const x = axis[b]*inv, y = axis[b+1]*inv, z = axis[b+2]*inv;
+  // Give adjacent ends a little shared lift or drop, then scatter
+  // individual tips both across and out of the plane of the lock.
+  const wave = .30 * Math.sin((.71*pos[end]+.53*pos[end+2]+.32*pos[end+1])/128)
+             + .22 * Math.sin((.41*pos[end]-.87*pos[end+2])/128);
+  const lift=spread*Math.cos(phase)+wave, side=.79*spread*Math.sin(phase);
+  const ux=Math.abs(y)<.92 ? -z : -y;
+  const uy=Math.abs(y)<.92 ? 0 : x;
+  const uz=Math.abs(y)<.92 ? x : 0;
+  const magnitude=Math.hypot(lift,side), strength=Math.min(.76,magnitude);
+  if (strength<.001) return;
+  const scale=1/(Math.hypot(ux,uy,uz)*magnitude);
+  const c=lift*scale, s=side*scale;
+  const ax=c*ux+s*(y*uz-z*uy), ay=c*uy+s*(z*ux-x*uz), az=c*uz+s*(x*uy-y*ux);
+
+  const ramp=.48+.28*tipNoise(strand ^ 0x9ca5c067);
+  let start=end, arc=0;
+  while (start>root && arc<reach) {
+    arc+=Math.hypot(pos[start]-pos[start-6],pos[start+1]-pos[start-5],pos[start+2]-pos[start-4]);
+    start-=6;
+  }
+  let px=pos[start],py=pos[start+1],pz=pos[start+2];
+  let ox=px,oy=py,oz=pz;
+  let integral=0;
+  for (let j=start+6; j<=end; j+=6) {
+    const dx=pos[j]-ox, dy=pos[j+1]-oy, dz=pos[j+2]-oz;
+    ox=pos[j];oy=pos[j+1];oz=pos[j+2];
+    const len=Math.hypot(dx,dy,dz);
+    arc-=len;
+    const u=Math.min(1,Math.max(0,1-arc/reach));
+    // Average smoothstep over the whole edge, including the unbent part
+    // of a long edge on the phone preset.
+    // Settle into the new direction before the fibre becomes too fine
+    // to see. Vary the transition to avoid a common bend line.
+    const v=Math.min(1,u/ramp);
+    const next=reach*(ramp*v*v*v*(1-.5*v)+Math.max(0,u-ramp));
+    const angle=strength*(next-integral)/len;
+    integral=next;
+    const ca=Math.cos(angle),sa=Math.sin(angle);
+    const dot=(1-ca)*(ax*dx+ay*dy+az*dz);
+    px+=ca*dx+sa*(ay*dz-az*dy)+ax*dot;
+    py+=ca*dy+sa*(az*dx-ax*dz)+ay*dot;
+    pz+=ca*dz+sa*(ax*dy-ay*dx)+az*dot;
+    pos[j]=Math.round(px);pos[j+1]=Math.round(py);pos[j+2]=Math.round(pz);
+
+    // Rotate the stored shading tangent by the local bend as well.
+    const k=j*2+8, tx=axis[k],ty=axis[k+1],tz=axis[k+2];
+    const theta=strength*v*v*(3-2*v), ct=Math.cos(theta),st=Math.sin(theta);
+    const d=(1-ct)*(ax*tx+ay*ty+az*tz);
+    const norm=127/Math.hypot(tx,ty,tz);
+    axis[k]=Math.round(norm*(ct*tx+st*(ay*tz-az*ty)+ax*d));
+    axis[k+1]=Math.round(norm*(ct*ty+st*(az*tx-ax*tz)+ay*d));
+    axis[k+2]=Math.round(norm*(ct*tz+st*(ax*ty-ay*tx)+az*d));
+  }
+}
+
+// Apply once to the finished ribbons in the mapped buffer. Keep the guide
+// solver, the highlights above the cut and each strand's taper intact.
+export function trimBobTips(target, source, samples, slots, splay = true) {
+  const [,count,wisps,clip] = new Uint32Array(source,0,4);
+  const pos = new Int16Array(target), axis = new Int8Array(target);
+  const span = 12 * 128; // final 12 mm only, coordinates are in 1/128 mm
+  let start = clip;
+  for (let strand = 1; strand <= count + wisps; strand++) {
+    const n = samples[+(strand > count)];
+    const root = start * 6;
+    start += n;
+    const end = (start - 1) * 6;
+    if (pos[end+1] >= -59*128 || (slots[strand] & 0x300)) continue;
+
+    // Same random fraction on every load, device, density and camera view.
+    let seed = Math.imul(strand ^ 0x28b2c65d, 0x7feb352d);
+    seed = Math.imul(seed ^ (seed >>> 15), 0x846ca68b);
+    const trim = 3.5 * 128 * ((seed ^ (seed >>> 16)) >>> 0) / 4294967296;
+    // Work backwards, so the part of the polyline being read is still
+    // untouched. Slide points toward the root along the existing bend.
+    let arc = 0;
+    for (let i=end; i>root && arc<span; i-=6) {
+      let left = trim * (1-arc/span);
+      let j=i, length;
+      while (j>root) {
+        const x=pos[j]-pos[j-6], y=pos[j+1]-pos[j-5], z=pos[j+2]-pos[j-4];
+        length=Math.sqrt(x*x+y*y+z*z);
+        if (j===i) arc+=length;
+        if (length>=left) break;
+        left-=length;
+        j-=6;
+      }
+      if (j===root || !length) break;
+      const t=left/length;
+      for (let k=0;k<3;k++) pos[i+k]=Math.round(pos[j+k]+t*(pos[j+k-6]-pos[j+k]));
+      const a=2*j+8, b=2*i+8;
+      const tx=axis[a]+t*(axis[a-12]-axis[a]);
+      const ty=axis[a+1]+t*(axis[a-11]-axis[a+1]);
+      const tz=axis[a+2]+t*(axis[a-10]-axis[a+2]);
+      const q=127/Math.sqrt(tx*tx+ty*ty+tz*tz);
+      axis[b]=Math.round(q*tx);
+      axis[b+1]=Math.round(q*ty);
+      axis[b+2]=Math.round(q*tz);
+    }
+    if (splay) fanTip(pos, axis, root, end, strand);
+  }
+}
+
+// Evaluate a uniform cubic B-spline in rest space once when loading. Emit
+// directly into the mapped GPU buffer. Keep the compact file and its guide
+// anchors untouched so the original bob dynamics run without extra work.
+export function sampleGroom(source, target, controls, samples, slots) {
+  const [, count, wisps, clip] = new Uint32Array(source, 0, 4);
+  const start = 16 + clip*12;
+  const bytes = new Uint8Array(source, start), coords = new Int16Array(source, start);
+  const out = new Uint8Array(target), pos = new Int16Array(target), axis = new Int8Array(target);
+  out.set(new Uint8Array(source, 16, clip*12));
+
+  let src = 0, dest = clip;
+  for (let group = 0; group < 2; group++) {
+    const n = controls[group], intervals = samples[group]-1;
+    const strands = group ? wisps : count;
+    const maxK = group ? 149 : 38;
+    const vectors = Array.from({length:5}, () => new Float64Array(n+2));
+    const [X,Y,Z,K,W] = vectors;
+    const density = new Float64Array(n);
+    for (let strand = 0; strand < strands; strand++, src += n) {
+      // The material and seed are constant along each strand. Store them once
+      // beside its guide ID, freeing a byte for a 16-bit motion coordinate.
+      slots[1 + (group ? count : 0) + strand] |= bytes[8*src+7] << 8;
+      for (let j = 0; j < n; j++) {
+        const p = 4*(src+j);
+        X[j+1] = coords[p];
+        Y[j+1] = coords[p+1];
+        Z[j+1] = coords[p+2];
+        K[j+1] = j === 0 ? 0 : bytes[2*p+7] * (65535/maxK);
+        W[j+1] = bytes[2*p+6];
+      }
+      // Linear extension makes the curve interpolate the root and tip.
+      for (const v of vectors) {
+        v[0] = 2*v[1]-v[2];
+        v[n+1] = 2*v[n]-v[n-1];
+      }
+
+      // Allocate more samples where the tangent turns. The constant term
+      // preserves glints and taper on straight spans. Dampen sub-mm turns
+      // on fine flyaways so quantization cannot consume their whole budget.
+      let area = 0;
+      for (let i = 1; i <= n; i++) {
+        const x=X[i+1]-X[i-1], y=Y[i+1]-Y[i-1], z=Z[i+1]-Z[i-1];
+        const ax=X[i+1]+X[i-1]-2*X[i], ay=Y[i+1]+Y[i-1]-2*Y[i], az=Z[i+1]+Z[i-1]-2*Z[i];
+        const speed2 = x*x+y*y+z*z;
+        const dot = x*ax+y*ay+z*az;
+        const normal2 = Math.max(0, ax*ax+ay*ay+az*az-dot*dot/Math.max(1,speed2));
+        const turn = 2*Math.sqrt(normal2/(speed2+256*256));
+        density[i-1] = .095 + Math.min(.95, turn) + .000018*Math.sqrt(speed2);
+        if (i > 1) area += (density[i-2]+density[i-1])*.5;
+      }
+
+      let j = 0, base = 0;
+      for (let sample = 0; sample <= intervals; sample++,dest++) {
+        const distance = sample * (area/intervals);
+        while (j < n-2 && distance > base+.5*(density[j]+density[j+1])) {
+          base += .5*(density[j]+density[j+1]);
+          j++;
+        }
+        // Invert the integral of a linearly varying density within this span.
+        const h = distance-base, q0 = density[j], q1 = density[j+1];
+        const t = sample === intervals ? 1 : 2*h/(q0+Math.sqrt(q0*q0+2*(q1-q0)*h));
+        const u = 1-t;
+        const a=u*u*u/6, d=t*t*t/6, b=u-2*a+d, c=t+a-2*d;
+        const j1=j+1, j2=j+2, j3=j+3;
+        const p=6*dest;
+        pos[p]   = Math.round(a*X[j]+b*X[j1]+c*X[j2]+d*X[j3]);
+        pos[p+1] = Math.round(a*Y[j]+b*Y[j1]+c*Y[j2]+d*Y[j3]);
+        pos[p+2] = Math.round(a*Z[j]+b*Z[j1]+c*Z[j2]+d*Z[j3]);
+        out[p*2+6] = Math.max(1,Math.round(a*W[j]+b*W[j1]+c*W[j2]+d*W[j3]));
+        const f = Math.round(a*K[j]+b*K[j1]+c*K[j2]+d*K[j3]);
+        out[p*2+7] = f & 255;
+        out[p*2+11] = f >> 8;
+
+        // Use the analytic derivative for the highlight and ribbon direction.
+        const da=-u*u/2, dd=t*t/2, db=-1-2*da+dd, dc=1+da-2*dd;
+        const dx=da*X[j]+db*X[j1]+dc*X[j2]+dd*X[j3];
+        const dy=da*Y[j]+db*Y[j1]+dc*Y[j2]+dd*Y[j3];
+        const dz=da*Z[j]+db*Z[j1]+dc*Z[j2]+dd*Z[j3];
+        const q=127/Math.sqrt(Math.max(1e-8, dx*dx+dy*dy+dz*dz));
+        axis[p*2+8]  = Math.round(dx*q);
+        axis[p*2+9]  = Math.round(dy*q);
+        axis[p*2+10] = Math.round(dz*q);
+      }
+    }
+  }
+  if (dest*12 !== target.byteLength) throw Error('Incorrect tessellated hair size');
 }

@@ -10,14 +10,14 @@ This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 49 MB on iPhone and iPad and 91 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 46 MB on iPhone and iPad and 51 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |
 | Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Watch the reflections move across the eyes. |
 | Select **Play v10** | A ten-second performance plays with synchronized audio. Pause or scrub to inspect a pose from another angle. |
 | Select the return arrow | Claudia blends back into the six-take idle loop. The camera stays where you left it. |
-| Open **Controls** | Adjust the aperture, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
+| Open **Controls** | Set the aperture and strand count, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
 
 ## Run it locally
 
@@ -39,7 +39,7 @@ Open **[localhost:8000](http://localhost:8000/)**. WebGPU needs a secure context
 | `zig build -Dclaudia` | `zig-out/claudia` | Lightweight portrait without scalp hair |
 | `zig build` | `zig-out/web` | The original super-real demo |
 
-If the portrait runs slowly, leave **Hair resolution** on **Auto** and try switching **Depth of field** off. Auto reduces the resolution of the hair layer while keeping the face at display resolution and all 99,186 hair curves active.
+**Hair strands** defaults to **100%** on every device. All 99,186 curves stay active until you select 75%, 50% or 30%. You can also [start at 75%](https://claudia.actor/?strands=75). **Hair resolution** controls the hair layer separately. **Auto** can lower its resolution while keeping the face at display resolution.
 
 ## How the portrait moves
 
@@ -54,7 +54,7 @@ Start with [the renderer architecture](ENGINE.md) or [the studio guide](studio/R
 
 Cloudflare Pages automatically builds the [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) and publishes it to [claudia.actor](https://claudia.actor). A GitHub push webhook calls the Pages deploy hook for that branch. To retry a build without a new commit, run [Deploy Claudia](https://github.com/hidoba/claudia.actor/actions/workflows/pages.yml) on `claudia`.
 
-To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) splits the hair buffer into three parts to fit the [Pages file size limit](https://developers.cloudflare.com/pages/platform/limits/#file-size) and checks the download total against the published assets. Desktop browsers reassemble the parts in order. iPhone and iPad use a single compact hair file with the same strands and fewer samples per curve. A regular local Zig build uses a single buffer.
+To reproduce the production build locally, run `bash deploy/pages.sh` from the root of `claudia`. The [build script](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/pages.sh) runs the tests and writes the site to `zig-out/pages`. The [packaging step](https://github.com/hidoba/claudia.actor/blob/claudia/deploy/prepare.mjs) verifies each device’s download total. Both local and production builds serve one hair file per browser. The desktop file is 16.45 MB and the iOS file is 11.32 MB. Both contain the same strands and motion guides.
 
 ## Credits and license
 

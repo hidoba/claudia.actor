@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile, copyFile, mkdir, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { compactGroom } from '../studio/groom.js';
 
 const src = 'zig-out/claudia-hair';
 const out = 'zig-out/pages';
@@ -42,23 +41,15 @@ await mkdir(join(release, 'textures'));
 for (const name of shaders) await asset(`shaders/${name}.wgsl`);
 for (const name of textures) await asset(`textures/${name}.avif`);
 
-// A Pages asset must fit in 25 MiB. Keep a single file in the local build.
-const groom = await readFile(join(input, 'groom.bin'));
-const mobileGroom = new Uint8Array(compactGroom(groom.buffer.slice(groom.byteOffset, groom.byteOffset + groom.length)));
-assert(mobileGroom.byteLength <= limit);
-await writeFile(join(release, 'groom-mobile.bin'), mobileGroom);
-const mobileBytes = downloadBytes + mobileGroom.byteLength;
-downloadBytes += groom.length;
-assert(page.includes('data-download-bytes="' + downloadBytes + '"'), 'Download total must match published assets');
-const chunk = 20 * 1024 * 1024;
-const count = Math.ceil(groom.length / chunk);
-assert(count > 0);
-for (let i=0; i<count; i++) {
-  const path = join(release, `groom-${i}.bin`);
-  const data = groom.subarray(i*chunk, (i+1)*chunk);
-  await writeFile(path, data);
-  assert((await readFile(path)).equals(data), 'Corrupt groom part');
-}
+// The two control streams each fit in one asset. Count only the selected preset.
+const commonBytes = downloadBytes;
+await asset('groom.bin');
+const desktopBytes = downloadBytes;
+downloadBytes = commonBytes;
+await asset('groom-mobile.bin');
+const mobileBytes = downloadBytes;
+assert(page.includes(`data-download-bytes="${desktopBytes}"`), 'Desktop download total');
+assert(page.includes(`data-mobile-bytes="${mobileBytes}"`), 'Mobile download total');
 
 const title = 'Claudia · Interactive WebGPU portrait';
 const description = 'Orbit Claudia in 3D, explore her expressions and play a recorded performance. Rendered live in your browser.';
@@ -87,7 +78,6 @@ const meta = `<title>${title}</title>
 <meta name="twitter:image" content="${image}">
 <meta name="twitter:image:alt" content="${alt}">`;
 const html = page
-  .replace('data-groom data-performance', `data-groom data-performance data-groom-parts="${count}" data-mobile-bytes="${mobileBytes}"`)
   .replace('<title>super-real</title>', meta);
 assert(html.includes('href="https://github.com/hidoba/claudia.actor"'));
 await writeFile(join(out, 'index.html'), html);
@@ -109,4 +99,4 @@ await writeFile(join(out, '_headers'), `/
   Permissions-Policy: camera=(), microphone=()
 `);
 await writeFile(join(out, '404.html'), '<title>Claudia</title><a href="/">Return to Claudia</a>\n');
-console.log(`Prepared ${version} with ${count} hair files (${groom.length} bytes)`);
+console.log(`Prepared ${version} with ${desktopBytes} desktop bytes and ${mobileBytes} mobile bytes`);

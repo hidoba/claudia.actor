@@ -24,13 +24,15 @@ python3 -m http.server 8076 --bind 127.0.0.1 --directory zig-out/claudia
 
 Open [the local portrait](http://127.0.0.1:8076/). The face follows the loaded motion automatically. The normal `zig build` still produces the upstream portrait under `zig-out/web`.
 
-The canvas starts at the display pixel ratio. **Hair resolution → Auto** targets 60 FPS by scaling the hair buffer between 50% and 100% in each dimension. **Native** keeps the hair at full resolution. All 99,186 curves remain active. The face, eyebrows, eyelashes and facial hairs stay at native resolution in both modes. The upper-left FPS counter counts completed GPU frames, including while playback is paused. The browser can still present them unevenly. Both idle and v10 limit outstanding work to two frames on desktop and one on iOS. Auto checks sustained frame times before allocating a larger layer and waits 12 seconds before retrying a size that caused renewed frame drops.
+The canvas starts at the display pixel ratio. **Hair resolution → Auto** targets 60 FPS by scaling the hair buffer between 50% and 100% in each dimension. **Native** keeps the hair at full resolution. Both modes preserve your strand count. The face, eyebrows, eyelashes and facial hairs stay at native resolution in both modes. The upper-left FPS counter counts completed GPU frames, including while playback is paused. The browser can still present them unevenly. Both idle and v10 limit outstanding work to two frames on desktop and one on iOS. Auto checks sustained frame times before allocating a larger layer and waits 12 seconds before retrying a size that caused renewed frame drops.
+
+**Hair strands** starts at 100% (99,186 strands) unless the URL specifies a supported value such as `?strands=75`. You can manually select 30%, 50%, 75% or 100% during playback. Each setting draws a stable subset of the main hair and flyaways and adjusts shadow work. The hair download and GPU buffer size stay the same. Slow frames never change the selected percentage.
 
 **Hair anti-aliasing** defaults to **Low** to reduce sparkle during motion. **High** softens more detail. Both settings reduce the variation of subpixel highlights and filter the scalp hair and its coverage together after skin diffusion. At native resolution on desktop the filtered hair pass reuses the scene’s 4× MSAA colour buffer and opaque depth after the scene resolves. Reduced-resolution hair needs its own depth pass to match the sample grid. At full resolution, the groom draws directly into the scene when both hair anti-aliasing and depth of field are off. Depth of field needs the separate hair opacity even with hair anti-aliasing off. The filter uses only the current frame and is independent of motion blur. Portrait F exports bypass it.
 
 ### iPhone and iPad
 
-On iOS, the renderer uses one GPU device and one sample per pixel. Hair starts at 50% resolution. Pages packs 11 samples per short strand and 23 per flyaway, preserving all 99,186 strands, the clip and the guide motion. The local Zig build produces the same data in memory from the full file. If the device is lost, the renderer retries once with a one-megapixel canvas limit on iOS. A second loss shows a Retry button.
+On iOS, the renderer uses one GPU device and one sample per pixel. Hair starts at 50% resolution. Local and production builds load `groom-mobile.bin` with 13 controls per short strand and 29 per flyaway. The renderer samples them into 15 and 23 points, respectively, and preserves all strands, the clip and the guide motion. If the device is lost, the renderer retries once with a one-megapixel canvas limit on iOS. A second loss shows a Retry button.
 
 ## Loading progress
 
@@ -144,7 +146,7 @@ The packer also writes `core/enamel.bin` from the expression, occlusion and ligh
 
 The public branch contains the packed runtime assets. The rebuild steps below require the original production files, which are kept outside the repository. You can skip them when building and testing the viewer.
 
-To regenerate the pack, use the Claudia export workstation with NumPy, SciPy, Numba, Pillow with AVIF support and its local native face evaluator. The packer reads the assembled character and studio snapshot once. The browser does not need a native plugin, Unreal, or a model server.
+To regenerate the pack, use the Claudia export workstation with a C++17 compiler (g++ with OpenMP), NumPy, SciPy, Numba, Pillow with AVIF support and its local native face evaluator. The packer reads the assembled character and studio snapshot once. The browser does not need a native plugin, Unreal, or a model server.
 
 ```sh
 python3 studio/pack.py --work "$CLAUDIA/work" --base "$NEUTRAL_EXPORT" --runtime "$ASSEMBLED_SO" --micro "$SKIN_TEXTURES"
@@ -180,6 +182,8 @@ Claudia’s shoulders use the body diffuse texture from UDIM 1002 with fine surf
 
 Short, tapered facial hairs use the existing rigid skin-edge binding. The packer combines the original face groom down to the chin with a repeatable area-weighted sample of shorter cheek and nose hairs. The browser applies strand coverage to the scattered skin light after diffusion to keep the fine edges sharp. The build without scalp hair also includes this layer.
 
-The groom packer reads `work/ClaudiaCrown183.curves`, the point and width stream used to write the Groom F Alembic. It applies the opening transform from `code/portrait-F.json` and packs the six-point clip and backing from `gs175/meshes/neutral`. All 91,461 short strands keep 39 points each. The 7,299 original flyaways and 426 extra strands around the sides, crown and back each use 150 points. Both modes use the same 57 MB GPU buffer and the source strand widths. WebGPU blends fine hairs over a depth-writing core and uses a subset for shadows.
+The groom packer reads `work/ClaudiaCrown183.curves`, the point and width stream used to write the Groom F Alembic. It applies the opening transform from `code/portrait-F.json` and packs the six-point clip and backing from `gs175/meshes/neutral`. The offline fitter reduces the 39 samples on each of the 91,461 short strands to 19 controls on desktop or 13 on iOS. The 7,725 flyaways use 41 or 29 controls from 150 samples. Each control takes eight bytes. The root, midpoint and tip remain fixed for guide motion.
+
+At load time the renderer samples the cubic splines directly into the ribbon buffer. Desktop uses 55 points per short strand and 81 per flyaway. The resulting buffers use 67.89 MB on desktop and 18.61 MB on iOS. Each lower black strand gets a repeatable trim of up to 3.5 mm and a slight bend over its final 9–12 mm. WebGPU blends fine hairs over a depth-writing core and uses a subset for shadows.
 
 The portrait uses the two-link hanging hair solver from Claudia Studio. It groups the full bob into 192 guide slots by angle, root height and cut height. The solver runs in metres with a 3.35 Hz response and a 31 mm displacement limit. The long locks are extended by up to 16 mm in the rest groom, with the largest adjustment at the sides. The tangent is rebuilt before packing. The two links respond independently to world gravity as the skull tilts. The groom shader bends each lock and updates its tangent using the same guide in the shadow and colour passes. The roots and clip follow the skull. Strand and shoulder collisions are not simulated.

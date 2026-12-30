@@ -65,15 +65,6 @@ function openingLights(out, frame, t) {
 }
 
 const loading = studio ? document.querySelector('#loading') : null;
-// Pages splits the groom at deploy time. Local builds use one file.
-// Promise.all keeps the original byte order even if parts arrive out of order.
-const partCount = Number(document.documentElement.dataset.groomParts || 0);
-const groomFiles = partCount ? Array.from({length:partCount}, (_,i) => `groom-${i}.bin`) : ['groom.bin'];
-async function loadGroom() {
-  if (mobile && document.documentElement.dataset.mobileBytes) return load('groom-mobile.bin');
-  const parts = await Promise.all(groomFiles.map(load));
-  return parts.length === 1 ? parts[0] : new Blob(parts);
-}
 // Count the same asset bytes as publish.sh, independent of HTTP headers and cache hits.
 const total = Number(document.documentElement.dataset.downloadBytes);
 let bytes = 0, lastProgress = -Infinity;
@@ -156,7 +147,7 @@ async function createRenderer(device) {
   const images = TEXTURES.map(([, name, encoding]) => Promise.all((encoding ? [''] : ['-x', '-y', '-z', '-w'])
     .map(plane => decode(`textures/${name}${plane}.avif`))));
   const booting = core ?? boot();
-  const cut = withGroom ? Promise.all([import('./groom.js'), loadGroom()]) : undefined;
+  const cut = withGroom ? Promise.all([import('./groom.js'), load(mobile ? 'groom-mobile.bin' : 'groom.bin')]) : undefined;
   // Observe early rejections while fetching shaders. The awaits below report
   // errors through start(), which can distinguish a lost device from a bad asset.
   Promise.all([...images, booting, cut]).catch(() => {});
