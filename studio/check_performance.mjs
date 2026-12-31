@@ -88,8 +88,9 @@ const shoulderReference = new Map([
 ]);
 // Both arm pivots still travel with the ribcage. Their relative separation
 // reflects the recorded upper-arm rotations irrespective of the roll.
-// The fitted deltoids are 9 mm closer to the centre on either side.
-const spanReduction = 2 * 9;
+// In the fitted rest mesh, the two arm landmarks sit this far inboard
+// of their counterparts in the original solve, in millimetres.
+const spanReduction = 2.462 + 2.457;
 const spans = new Map([
   [0,Math.hypot(403.670,.971,3.797)],
   [87,Math.hypot(397.161,9.569,-71.590)],
@@ -113,6 +114,11 @@ for (let n = 0; n < 240; n++) {
     const heights = shoulderHeights();
     for (const [i,y] of heights.entries())
       assert.ok(Math.abs(y-target[i]) < 4, 'v10 shoulder '+i+' at '+n+' got '+y+' expected '+target[i]);
+  }
+  if (n === 0) {
+    const x = Array.from({length:1636}, (_, i) => mesh[(24414+i)*6]);
+    const width = Math.max(...x) - Math.min(...x);
+    assert.ok(Math.abs(width - 417) < 2, 'opening shoulder width in mm: '+width);
   }
   if (spans.has(n)) {
     const actual = Math.hypot(...[0,1,2].map(k=>mesh[25892*6+k]-mesh[26041*6+k]));

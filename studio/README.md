@@ -101,7 +101,7 @@ node studio/sheets_expressions.cjs "$WORK/web" "$WORK/sheets" "${MOVIES[@]}"
 
 ## Studio Portrait F
 
-The neutral pose uses zero eye rotation, relaxed shoulders and the fixed p000 lighting rig. With the performance pack installed, the neck uses the recorded rig’s skin weights. The 900 × 1200 gate uses 5996 px focal lengths, a centred principal point and a downward pitch of 9.65°. The standalone portrait scales this calibration to the viewport height.
+The neutral pose uses zero eye rotation, relaxed shoulders and the fixed p000 lighting rig. With the performance pack installed, the neck combines the fitted character’s skin weights with the recorded rig’s two neck joints. The 900 × 1200 gate uses 5996 px focal lengths, a centred principal point and a downward pitch of 9.65°. The standalone portrait scales this calibration to the viewport height.
 
 The standalone portrait uses one exposure, 4× MSAA, a gray review background and a shader approximation of the studio finish. The web materials approximate Unreal’s scattering, cloth and hair reflections. The camera, flash, fill, bounce and catchlight positions are in eye-centred millimetres. The v10 build uses the video lens, flash, wall and tone mapping from the first visible frame. The offscreen still export retains the Portrait F calibration.
 
@@ -130,6 +130,16 @@ alpha = (1 - plate[..., 3]).clip(0, 1)
 rgb = film_response(plate[..., :3] / np.maximum(alpha[..., None], .003), "r000", native=True)
 assert cv2.imwrite("WebGPU-Portrait-F.png", np.dstack((rgb[..., ::-1], np.rint(alpha*255).astype("uint8"))))
 END
+```
+
+### Portrait shoulders and neck
+
+The site uses the fitted character’s shoulder contours and neck on the portrait mesh. The collar fit preserves the shirt neckline, head scale and recorded camera. It loads once from `core/collar.bin`, which is included in the repository. The web build needs no full-body assets.
+
+To rebake after a character change, use NumPy and the matching LOD0 export. `FITTED_BODY` holds the fitted `controls.bin`, `patch.bin` and `skeleton.json`. `BASE` holds the neutral `Face.json` and `Body.json` used for the portrait. The packer matches the vertex order of both skin draws, then stores position offsets, normals and neck influences.
+
+```sh
+python3 studio/pack_collar.py "$FITTED_BODY" "$BASE"
 ```
 
 ## Studio v10 performance

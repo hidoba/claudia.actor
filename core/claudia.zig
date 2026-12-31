@@ -77,7 +77,8 @@ pub const Reader = struct {
                 s.uv[1] = v.pos[1];
             }
         }
-        if (material == .skin and statics[0].uv[0] < 0) {
+        const shoulder = material == .skin and statics[0].uv[0] < 0;
+        if (shoulder) {
             const attrs = std.mem.bytesAsSlice([6]f32, @as([]const u8, @embedFile("shoulders.bin")));
             if (count != attrs.len) return error.InvalidShoulders;
             for (statics, vertices, attrs) |*s, *v, row| {
@@ -86,17 +87,7 @@ pub const Reader = struct {
                 if (row[2] == 0) v.normal = row[3..6].*;
             }
         }
-        if (material == .skin or material == .shirt) {
-            for (vertices) |*v| {
-                const x = v.pos[0];
-                const t = std.math.clamp((@abs(x) - shoulder_start) / shoulder_span, 0, 1);
-                if (t <= 0) continue;
-                v.pos[0] = shoulderX(x);
-                // Inverse transpose of the local change in width.
-                v.normal[0] /= 1 - (6 * inset / shoulder_span) * t * (1 - t);
-                v.normal = camera.normalize(v.normal);
-            }
-        }
+        if (material == .skin) try Collar.apply(vertices, shoulder);
         for (indices, self.take(u16, indices.len)) |*idx, value| idx.* = value;
         if (material == .skin and statics[0].uv[0] >= 0) try taperLowerLip(temp, vertices, statics, indices);
         for (shapes) |*m| {
@@ -138,15 +129,36 @@ fn ramp(t: f32) f32 {
     return x * x * (3 - 2 * x);
 }
 
-// Median silhouette error across the six full-width takes is about 5%.
-// Fit the shoulders in the bind pose, keeping the neck and collar fixed.
-const shoulder_start = 147.0;
-const shoulder_span = 53.0;
-const inset = 9.0;
-pub fn shoulderX(x: f32) f32 {
-    const t = std.math.clamp((@abs(x) - shoulder_start) / shoulder_span, 0, 1);
-    return x - std.math.copysign(inset * t * t * (3 - 2 * t), x);
-}
+// Same LOD0 collar as the full-length character. The compact fit is baked
+// offline so the portrait has no additional per-frame mesh passes.
+pub const Collar = struct {
+    const data = @embedFile("collar.bin");
+    const counts = std.mem.bytesAsSlice(u32, data[4..16]);
+    const Point = extern struct { vertex: u16, delta: [3]i16, normal: [3]i16, blend: u16 };
+    pub const Weight = extern struct { vertex: u16, cervical: u16, head: u16, blend: u16 };
+
+    fn apply(vertices: []types.Vertex, shoulder: bool) !void {
+        const first = if (shoulder) counts[0] else 0;
+        const last = first + counts[@intFromBool(shoulder)];
+        if (!std.mem.eql(u8, data[0..4], "FIT1") or data.len != 16 + (counts[0] + counts[1]) * @sizeOf(Point) + counts[2] * @sizeOf(Weight))
+            return error.InvalidCollar;
+        const points = std.mem.bytesAsSlice(Point, data[16 + first * @sizeOf(Point) .. 16 + last * @sizeOf(Point)]);
+        for (points) |row| {
+            if (row.vertex >= vertices.len) return error.InvalidCollar;
+            const v = &vertices[row.vertex];
+            const blend = @as(f32, @floatFromInt(row.blend)) / 32767;
+            for (0..3) |i| {
+                v.pos[i] += @as(f32, @floatFromInt(row.delta[i])) / 512;
+                v.normal[i] += blend * (@as(f32, @floatFromInt(row.normal[i])) / 32767 - v.normal[i]);
+            }
+            v.normal = camera.normalize(v.normal);
+        }
+    }
+
+    pub fn weights() []align(1) const Weight {
+        return std.mem.bytesAsSlice(Weight, data[16 + (counts[0] + counts[1]) * @sizeOf(Point) ..]);
+    }
+};
 
 // The dry lower lip narrows before it meets the chin. Work on the
 // neutral surface, leaving the contact line, corners and upper lip fixed.

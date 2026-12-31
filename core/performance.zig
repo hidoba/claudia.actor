@@ -131,8 +131,7 @@ const BakedMotion = struct {
         const split = parts[0].vertices.len;
         if (reader.word() != split or reader.word() != parts[1].vertices.len) return error.WrongTakeTopology;
         const size = reader.word();
-        var pivots = reader.take([3]f32, 2)[0..2].*;
-        for (&pivots) |*p| p[0] = @import("root").shoulderX(p[0]);
+        const pivots = reader.take([3]f32, 2)[0..2].*;
         const motion = reader.take([4]Key, count);
         const arms = reader.take([4]ArmKey, count);
         const idle = reader.take([4]IdleKey, 181);
@@ -392,8 +391,28 @@ pub const Take = struct {
         const pivots = reader.take([4][3]f32, 1)[0];
         _ = reader.take(Key, count); // Raw input to the offline shoulder and curve bake.
         const motion = try BakedMotion.init(gpa, parts);
-        const neck = reader.take(Binding, reader.word());
-        for (neck) |bind| if (bind.vertex >= parts[0].vertices.len) return error.InvalidBinding;
+        const neck = try gpa.alloc(Binding, reader.word());
+        @memcpy(neck, reader.take(Binding, neck.len));
+        // Carry the fitted neck on the portrait's two cervical joints, keeping
+        // their local split and every rigid head / shoulder boundary intact.
+        const fit = @import("root").Collar.weights();
+        var cursor: usize = 0;
+        for (neck) |*bind| {
+            if (bind.vertex >= parts[0].vertices.len) return error.InvalidBinding;
+            while (cursor < fit.len and fit[cursor].vertex < bind.vertex) cursor += 1;
+            if (cursor >= fit.len or fit[cursor].vertex != bind.vertex) continue;
+            const row = fit[cursor];
+            const w = &bind.weights;
+            const sum = w[1] + w[2];
+            if (sum < 0.0001) continue;
+            const cervical = @as(f32, @floatFromInt(row.cervical)) / 65535;
+            const skull = @as(f32, @floatFromInt(row.head)) / 65535;
+            const blend = 0.65 * @as(f32, @floatFromInt(row.blend)) / 65535;
+            const scale = mix(1, cervical / sum, blend);
+            w[0] = mix(w[0], @max(0, 1 - cervical - skull), blend);
+            w[1] *= scale;
+            w[2] *= scale;
+        }
 
         // Separate bank in the same SIMD kernel. Recorded shape coefficients
         // never replace the live OpenXR channels or the microphone guide.
