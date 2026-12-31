@@ -27,12 +27,14 @@ export function createHangingHair(hair, pose, rotations) {
   const local = new Float64Array(12), driver = new Float64Array(12);
   const rigidEnd = new Float64Array(3), parent = new Float64Array(3), node = new Float64Array(3);
   const displacement = new Float64Array(3);
-  return function step(model, dt, enabled, texture) {
+  const contactNormal = new Float64Array(3);
+  return function step(model, dt, enabled, texture, capsules) {
     const reset = !enabled || !Number.isFinite(dt) || dt < 0 || dt > 0.25;
     const steps = reset ? 1 : Math.max(1, Math.ceil(dt*120));
     const h = reset ? 0 : dt/steps;
     let maxLag = 0;
     for (let g = 0; g < count; g++) {
+      if (hair.members && !hair.members[g]) continue;
       const o = 6*g, j = 3*g, history = 12*g, q = 16*g;
       const m = pose.matrix, rest = hair.rootTip, joint = hair.restJoint;
       for (let k = 0; k < 3; k++) {
@@ -59,12 +61,35 @@ export function createHangingHair(hair, pose, rotations) {
           // material support with the scalp, but keep gravitational loading world-down.
           const compliance = enabled ? len*(s === 0 ? 0.20 : 0.44) : 0;
           const spring = stiffness[idx], drag = damping[idx];
+          // Quadratic drag across the lock. Sliding along its axis meets
+          // much less resistance. Implicit denominator for slow displays.
+          const vx=velocities[v],vy=velocities[v+1],vz=velocities[v+2];
+          const axial = (vx*driver[b]+vy*driver[b+1]+vz*driver[b+2])/Math.max(1.e-9,len*len);
+          const transverse = 4.5*Math.sqrt(Math.max(0,vx*vx+vy*vy+vz*vz-axial*axial*len*len));
           for (let k = 0; k < 3; k++) {
             const goal = driver[b+k]+compliance*(driver[9+k]-(k === 2 ? 1 : 0));
             if (reset) node[k] = goal;
             else {
               const x = positions[v+k];
-              node[k] = x-parent[k]+h*(velocities[v+k]+h*spring*(parent[k]+goal-x))/(1+h*drag);
+              node[k] = x-parent[k]+h*(velocities[v+k]+h*(spring*(parent[k]+goal-x)+transverse*axial*driver[b+k]))/(1+h*(drag+transverse));
+            }
+          }
+          // Repel tips from the animated shoulder and neck capsules.
+          // Keep the normal component out of friction so a lock can slide
+          // along the fabric. The length and bend constraints still win.
+          let friction = 0;
+          if (capsules && !reset && h>0 && s===1 && len>0) {
+            for (const c of capsules) {
+              const x=parent[0]+node[0]-c[0], y=parent[1]+node[1]-c[1], z=parent[2]+node[2]-c[2];
+              const t=Math.max(0,Math.min(1,(x*c[3]+y*c[4]+z*c[5])*c[7]));
+              const dx=x-t*c[3], dy=y-t*c[4], dz=z-t*c[5];
+              const r2=dx*dx+dy*dy+dz*dz;
+              if (r2>=c[6]*c[6] || r2<1.e-10) continue;
+              const r=Math.sqrt(r2);
+              contactNormal[0]=dx/r; contactNormal[1]=dy/r; contactNormal[2]=dz/r;
+              const push=(c[6]-r)*Math.min(.4,5200*h*h);
+              for(let k=0;k<3;k++)node[k]+=push*contactNormal[k];
+              friction=Math.min(.18,12*h);
             }
           }
           // Fixed link length. The bend limit keeps the strand in its captured
@@ -87,7 +112,15 @@ export function createHangingHair(hair, pose, rotations) {
             positions[v+k] = parent[k];
             displacement[k] = parent[k]-rigidEnd[k];
           }
+          if(friction>0) {
+            let normalSpeed=0;
+            for(let k=0;k<3;k++)normalSpeed+=contactNormal[k]*velocities[v+k];
+            for(let k=0;k<3;k++)velocities[v+k]-=friction*(velocities[v+k]-normalSpeed*contactNormal[k]);
+          }
           if (n === steps) {
+            const speed=Math.min(1,Math.hypot(velocities[v],velocities[v+1],velocities[v+2])/.3);
+            const slot=q+4*s+3;
+            texture[slot]=reset ? 0 : texture[slot]+Math.min(1,dt*24)*(speed-texture[slot]);
             maxLag = Math.max(maxLag, Math.hypot(displacement[0],displacement[1],displacement[2]));
             for (let k = 0; k < 3; k++) {
               texture[q+4*s+k] = enabled ? model[4*k]*displacement[0]+model[4*k+1]*displacement[1]+model[4*k+2]*displacement[2] : 0;
@@ -103,12 +136,20 @@ export function createHangingHair(hair, pose, rotations) {
 }
 
 
+// Store the start, axis, radius and inverse squared length in solver space.
+function capsule(c,x,y,z,X,Y,Z,radius) {
+  c[0]=x*.001; c[1]=-z*.001; c[2]=y*.001;
+  c[3]=(X-x)*.001; c[4]=(z-Z)*.001; c[5]=(Y-y)*.001;
+  c[6]=radius*.001;
+  c[7]=1/Math.max(1.e-10,c[3]*c[3]+c[4]*c[4]+c[5]*c[5]);
+}
+
 // Map the spline controls to hanging guides. Group by azimuth,
 // cut height and root height so neighbouring strands bend together.
 export function bobDynamics(blob, shortPoints, longPoints) {
   const [,short,long,clip] = new Uint32Array(blob,0,4);
   const xyz = new Int16Array(blob,16);
-  const count = 16*6*2;
+  const sectors=21, count = sectors*6*2;
   const slots = new Uint32Array(1+short+long);
   const members = new Uint32Array(count);
   const rootTip = new Float64Array(6*count), restJoint = new Float64Array(3*count);
@@ -120,9 +161,9 @@ export function bobDynamics(blob, shortPoints, longPoints) {
   }
   for(let i=1, p=6*clip;i<=short+long;i++){
     const n=i<=short?shortPoints:longPoints, tip=p+4*(n-1);
-    const sector = Math.floor(8 + 8/Math.PI*Math.atan2(xyz[tip],xyz[tip+2]+96*128))%16;
+    const sector = Math.floor(sectors*(.5+Math.atan2(xyz[tip],xyz[tip+2]+96*128)/(2*Math.PI)))%sectors;
     const row = Math.min(5,Math.max(0,Math.floor((xyz[tip+1]/128+174)/34)));
-    const g = sector + row*16 + (xyz[p+1]<72*128 ? 96 : 0);
+    const g = sector + sectors*(row + (xyz[p+1]<72*128 ? 6 : 0));
     slots[i]=g;
     members[g]++;
     add(rootTip,g*6,p);
@@ -135,21 +176,38 @@ export function bobDynamics(blob, shortPoints, longPoints) {
     for(let k=0;k<6;k++) rootTip[6*i+k]/=members[i];
     for(let k=0;k<3;k++) restJoint[3*i+k]/=members[i];
   }
-  const hair = {rootTip,restJoint,rootFace:new Uint32Array(count),frequencyHz:3.35,maxLagM:.031};
+  const hair = {rootTip,restJoint,members,rootFace:new Uint32Array(count),frequencyHz:3.35,maxLagM:.031};
   const identity = {matrix:[1,0,0,0,0,1,0,0,0,0,1,0], slots:new Map([[0,0]])};
   const simulate = createHangingHair(hair,identity,new Uint32Array(count));
   const values = new Float32Array(count*16);
   const transform = new Float64Array(16);
-  let ready=false;
-  function advance(p) {
+  let ready=false, speed=0;
+  // Landmarks on Claudia's posed LOD0 bust. Inset the collision axes
+  // from the visible surface. Positions arrive in mm with Y up.
+  const capsules=Array.from({length:3},()=>new Float64Array(8));
+  function contacts(v,p) {
+    const l=1142*6,r=21424*6;
+    const x=(v[l]+v[r])*.5,y=(v[l+1]+v[r+1])*.5,z=(v[l+2]+v[r+2])*.5;
+    capsule(capsules[0],x,y-30,z,p[12]-50*p[4]-102*p[8],p[13]-50*p[5]-102*p[9],p[14]-50*p[6]-102*p[10],55);
+    for(let i=0;i<2;i++){
+      const a=i?r:l, b=(i?68:482)*6;
+      capsule(capsules[1+i],v[a],v[a+1]-69,v[a+2],v[b],v[b+1]-43,v[b+2],46);
+    }
+    return capsules;
+  }
+  function advance(p,skin) {
     const m=transform;
     for (let k=0;k<4;k++){
       const j=[0,8,4,12][k], s=[1,-1,1,.001][k];
       m[4*k]=p[j]*s; m[4*k+1]=-p[j+2]*s; m[4*k+2]=p[j+1]*s;
     }
-    const lag=simulate(m,ready ? p[16] : -1,true,values);
+    const lag=simulate(m,ready ? p[16] : -1,true,values,skin && skin.length>=21425*6 ? contacts(skin,p) : null);
+    // Tip speeds are stored per guide, but the filter covers the entire cut.
+    let sum=0;
+    for(let i=0;i<count;i++) sum+=members[i]*values[i*16+7];
+    speed=Math.min(1,2*sum/Math.max(1,short+long));
     ready=true;
     return lag;
   }
-  return {advance,values,slots};
+  return {advance,values,slots,get speed() { return speed; }};
 }

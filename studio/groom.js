@@ -65,6 +65,16 @@ import { bobDynamics } from './hair-dynamics.js';
 const fullSamples = [19, 41], compactSamples = [13, 29];
 const BOB6 = 0x36424f42, BOB7 = 0x37424f42;
 
+// Portraits use every point without changing the live view's zoom hysteresis.
+export function curveLod(adaptive) {
+  let reduced = false;
+  return (zoom, plate) => {
+    if (plate) return false;
+    reduced = adaptive && zoom < (reduced ? 1.65 : 1.5);
+    return reduced;
+  };
+}
+
 // Count completed frames like the FPS display. Two slow windows prevent a
 // single long frame from costing a whole level of detail. Never bounce back
 // and forth, and keep an explicit selection across WebGPU device recovery.
@@ -179,8 +189,8 @@ export function ribbonIndex(ribbons, slots, clip, count, samples, pool) {
 export function cropBounds(frame,head,lag,scale) {
   const norm = (k,s) => Math.hypot(frame[k]+s*frame[3],frame[k+4]+s*frame[7],frame[k+8]+s*frame[11]);
   // The guide interpolation is bounded by the sum of its two absolute
-  // weights (at most two). A strand radius at 30% density is below .5 mm.
-  head[18]=2000*lag + .55 + .5/Math.max(.001,frame[101]*scale);
+  // weights (at most two). Bound the widest compensated strand at 30% density.
+  head[18]=2000*lag + .75 + .5/Math.max(.001,frame[101]*scale);
   head[22]=Math.max(norm(0,1),norm(0,-1))*1.001;
   head[23]=Math.max(norm(1,1),norm(1,-1))*1.001;
 }
@@ -220,6 +230,80 @@ async function lightCache(device, source, constants, frame, pose, data, dynamics
   };
 }
 
+// Static groom self-occlusion. Integrate length through a coarse grid once,
+// independent of the current draw density. The open fraction of the sphere
+// darkens the interior of a lock while leaving the exposed fibres reflective.
+export function bakeVolume(source, target, controls) {
+  const [,count,wisps,clip] = new Uint32Array(source,0,4);
+  const xyz = new Int16Array(source,16+clip*12);
+  const dim = 64, plane = dim*dim;
+  const density = new Float32Array(plane*dim);
+  const open = new Uint8Array(density.length);
+  // 8 mm cells. The cut is centred approximately 96 mm behind the face.
+  const at = (x,y,z) => (32+(x>>10)) + (32+(y>>10))*dim + (44+(z>>10))*plane;
+  for (let i=0,p=0;i<count+wisps;i++) {
+    const n=controls[+(i>=count)];
+    for (let k=1;k<n;k++,p+=4) {
+      const dx=xyz[p+4]-xyz[p],dy=xyz[p+5]-xyz[p+1],dz=xyz[p+6]-xyz[p+2];
+      const length = Math.sqrt(dx*dx+dy*dy+dz*dz)/128;
+      const steps = 1+(length>>2);
+      for (let s=0;s<steps;s++) {
+        const f=(s+.5)/steps;
+        density[at(xyz[p]+dx*f,xyz[p+1]+dy*f,xyz[p+2]+dz*f)] += length/steps;
+      }
+    }
+    p+=4;
+  }
+  // 26 directions, short rays. Air between groups must remain visible.
+  for (let z=4;z<60;z++) for (let y=4;y<60;y++) for (let x=4;x<60;x++) {
+    const i=x+y*dim+z*plane;
+    let transmission=0;
+    for (let a=-1;a<=1;a++) for (let b=-1;b<=1;b++) for (let c=-1;c<=1;c++) {
+      const d=a+b*dim+c*plane;
+      if (!d) continue;
+      const tau=(.4*density[i]+density[i+d]+.74*density[i+2*d]+.42*density[i+3*d])/2200;
+      transmission+=1/(1+tau+tau*tau*.5);
+    }
+    open[i]=Math.round(63*transmission/26);
+  }
+  // Trilinear lookup avoids visible voxel boundaries. Reserve six bits in
+  // the existing bend coordinate. 10 bits remain for guide interpolation.
+  const pos=new Int16Array(target), bytes=new Uint8Array(target);
+  for(let p=clip*6;p<pos.length;p+=6) {
+    const x=pos[p]-512,y=pos[p+1]-512,z=pos[p+2]-512;
+    const i=at(x,y,z),u=(x&1023)/1024,v=(y&1023)/1024,w=(z&1023)/1024;
+    const a=(1-u)*open[i]+u*open[i+1], b=(1-u)*open[i+dim]+u*open[i+dim+1];
+    const c=(1-u)*open[i+plane]+u*open[i+plane+1], d=(1-u)*open[i+plane+dim]+u*open[i+plane+dim+1];
+    const ao=Math.floor(.5+((1-v)*a+v*b)*(1-w)+((1-v)*c+v*d)*w);
+    const j=2*p, f=Math.floor(.5+(bytes[j+7]+256*bytes[j+11])*(1023/65535));
+    bytes[j+7]=(f<<6)|ao;
+    bytes[j+11]=f>>2;
+  }
+}
+
+// For each group of four edges drop only its most nearly collinear interior
+// point. Keep the final six segments intact. Each mask consumes one word.
+export function curveMasks(target,clip,count) {
+  const pos=new Int16Array(target), masks=new Uint32Array(count);
+  for(let i=0;i<count;i++) {
+    let mask=0;
+    for(let b=0;b<12;b++) {
+      let best=Infinity,skip=0;
+      for(let k=1;k<=3;k++) {
+        const j=6*(clip+i*55+b*4+k);
+        const x=pos[j]-pos[j-6],y=pos[j+1]-pos[j-5],z=pos[j+2]-pos[j-4];
+        const a=pos[j+6]-pos[j-6],c=pos[j+7]-pos[j-5],d=pos[j+8]-pos[j-4];
+        const dot=x*a+y*c+z*d;
+        const err=x*x+y*y+z*z-dot*dot/Math.max(1,a*a+c*c+d*d);
+        if(err<best){best=err;skip=k}
+      }
+      mask|=skip<<(2*b);
+    }
+    masks[i]=mask;
+  }
+  return masks;
+}
+
 export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile, frame, source, recovering }) {
   const blob = await decodePacket(packet);
   const [magic, count, wisps, clip] = new Uint32Array(blob, 0, 4);
@@ -237,18 +321,31 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   const ribbons = data.getMappedRange();
   sampleGroom(blob, ribbons, controls, samples, hair.slots);
   trimBobTips(ribbons, blob, samples, hair.slots);
-  const solidPool = Math.ceil(count * .62);
   const options = new URLSearchParams(location.search);
+  // More front-to-back depth writers reject hidden fragments. Keep the
+  // outer veil and all wisps on the continuous-coverage path.
+  const solidPool = Math.ceil(count * (mobile ? .68 : .76));
+  const adaptive = shortPoints===55 && !recovering && options.get('geometry')!=='full';
+  const proxy = options.get('proxy')!=='off';
+  const directional = !recovering && options.get('direction')==='exact';
+  const guideFormat = directional ? 'rgba16float' : 'r16float';
+  const masks = adaptive ? curveMasks(ribbons,clip,count) : null;
+  bakeVolume(blob,ribbons,controls);
   const sorted = options.get('order');
   const sorting = !recovering && (sorted === 'front' || (!mobile && sorted !== 'original'));
   const culling = !recovering && options.get('crop') !== 'off';
   const order = sorting || culling ? ribbonIndex(ribbons,hair.slots,clip,count,samples,sorting ? solidPool : 0) : null;
   data.unmap();
-  const orderOffset = hair.values.byteLength + hair.slots.byteLength;
+  const maskOffset = hair.values.byteLength + hair.slots.byteLength;
+  const orderOffset = maskOffset + (masks?.byteLength ?? 0);
   const dynamics = device.createBuffer({label: 'Hanging bob guides and strand slots',
     size: orderOffset + (sorting ? 4*solidPool : 0), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
   device.queue.writeBuffer(dynamics,hair.values.byteLength,hair.slots);
-  const constants = { SHORT: count, CLIP: clip, SHORT_POINTS: shortPoints, LONG_POINTS: longPoints };
+  if (masks) device.queue.writeBuffer(dynamics,maskOffset,masks);
+  const constants = {
+    DIRECTIONAL: +directional, PROXY: +proxy, MASK_OFFSET: hair.slots.length,
+    SHORT: count, CLIP: clip, SHORT_POINTS: shortPoints, LONG_POINTS: longPoints,
+  };
   let cache;
   if (!recovering && options.get('lighting') === 'shared') {
     try {
@@ -267,7 +364,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   const targets = scene.targets.map(({ format }) => ({ format, blend: { color: over, alpha: over }, writeMask: 7 }));
   const format = scene.targets[0].format;
   const layer = { ...full, entry: 'fs_layer', targets: [{format}] };
-  const lensLayer = { ...layer, entry:'fs_layer_lens', targets:[{format},{format:'r16float'}] };
+  const lensLayer = { ...layer, entry:'fs_layer_lens', targets:[{format},{format:guideFormat}] };
   function cut(descriptor, fine) {
     return Promise.all([
       pipeline(descriptor),
@@ -350,7 +447,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     wispCount = Math.round(wisps * fraction);
     fineCount = total - solidCount - wispCount;
     // Keep fine flyaways thin. At full density every ribbon has its native width.
-    widthScale = 1 / Math.sqrt(fraction);
+    widthScale = fraction ** -.82;
     cache?.update(solidCount,fineCount,wispCount,solidPool);
     density.querySelector('small').textContent = total.toLocaleString('en-US') + ' strands' +
       (strandChoice.reduced ? ' · Reduced below 15 FPS' : '');
@@ -374,14 +471,16 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     const batch = mobile ? 2048 : count;
     for (let i=0; i<count; i+=batch) pass.draw(2*points, Math.min(batch,count-i), 0, first+i);
   }
+  const reduceCurves = curveLod(adaptive);
+  let reduced = false;
   function strands(pass, [accessory, core, veil]) {
     pass.setPipeline(accessory);
     pass.setBindGroup(1, group);
     pass.draw(clip);
     pass.setPipeline(core);
-    stripsFor(pass, shortPoints, solidCount, 1);
+    stripsFor(pass, reduced ? 43 : shortPoints, solidCount, 1);
     pass.setPipeline(veil);
-    stripsFor(pass, shortPoints, fineCount, 1 + solidPool);
+    stripsFor(pass, reduced ? 43 : shortPoints, fineCount, 1 + solidPool);
     stripsFor(pass, longPoints, wispCount, 1 + count);
   }
 
@@ -419,8 +518,8 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       depthStencilAttachment:{view:depth,
         depthClearValue:1,depthLoadOp:shared ? 'load' : 'clear',depthStoreOp:'discard'}};
     if (forLens) {
-      const radius = target('r16float',1,GPUTextureUsage.TEXTURE_BINDING);
-      desc.colorAttachments.push(attachment('r16float', radius));
+      const radius = target(guideFormat,1,GPUTextureUsage.TEXTURE_BINDING);
+      desc.colorAttachments.push(attachment(guideFormat, radius));
       lensInputs = {color:resolved,radius,pose};
     } else inputs = bind(pairLayout,resolved,resolved);
   }
@@ -433,23 +532,25 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       width = undefined;
     },
     get lensInputs() { return lensInputs; },
-    prepare(w,h,plate,head,forLens,uniforms,zoom,hold) {
+    prepare(w,h,plate,head,forLens,uniforms,zoom,hold,skin) {
       if (!hold) {
-        lag = hair.advance(head);
+        lag = hair.advance(head,skin);
         device.queue.writeBuffer(dynamics,0,hair.values);
       }
       head[17]=0;
       if (sorting && !plate) {
         const ids=order(uniforms,head,solidCount);
         if (ids) device.queue.writeBuffer(dynamics,orderOffset,ids);
-        head[17]=hair.slots.length-1;
+        head[17]=(orderOffset-hair.values.byteLength)/4-1;
       }
       const factor = plate ? 1 : scale;
       const x = Math.ceil(w*factor), y = Math.ceil(h*factor);
       // Even at native resolution DOF needs the fine strands' opacity.
       const separate = !plate && (forLens || factor < 1 || filter !== 0);
-      head[20] = plate ? 0 : strengths[filter];
-      head[21] = widthScale;
+      head[20] = plate ? 0 : Math.min(.98,strengths[filter]*(1.+.19*hair.speed));
+      // Hysteresis keeps a scroll near the boundary from toggling detail.
+      reduced = reduceCurves(zoom*factor, plate);
+      head[21] = reduced ? -widthScale : widthScale;
       head[18] = 0;
       if (culling && !plate && zoom>=1.35) cropBounds(uniforms,head,lag,y/h);
       resize(separate ? x : 0, separate ? y : 0, forLens);
@@ -468,8 +569,10 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     shadow(pass) {
       pass.setPipeline(shadow);
       pass.setBindGroup(1, group);
-      stripsFor(pass, shortPoints, Math.ceil((solidCount + fineCount) / 5), 1);
-      stripsFor(pass, longPoints, Math.ceil(wispCount / 5), 1 + count);
+      // A coarser nested subset casts a soft shadow. Keep both endpoints.
+      stripsFor(pass, proxy ? (shortPoints+1)/2 : shortPoints,
+        Math.ceil((solidCount + fineCount) / (proxy ? 8 : 5)), 1);
+      stripsFor(pass, proxy ? (longPoints+1)/2 : longPoints, Math.ceil(wispCount / 5), 1 + count);
     },
     renderLayer(encoder, sceneBindings, vertices, indices, opaque) {
       if (!desc) return;
