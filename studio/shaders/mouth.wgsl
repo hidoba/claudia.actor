@@ -29,19 +29,27 @@ struct Oral {
   let crown = smoothstep(85.,121.,p.y)*(1.-smoothstep(600.,662.,p.y))
               *(1.-smoothstep(588.,746.,abs(p.x-996.)));
   let lower = smoothstep(328.,390.,p.y);
-  let front = 1.-smoothstep(122.,414.,abs(p.x-996.));
   let through = textureSampleLevel(clothes_albedo,samp,in.uv,3.8).rgb;
   let diffuse = mix(tex,through,.38*crown);
   let value = dot(diffuse,vec3f(.25,.55,.2));
-  let ivory = mix(vec3f(value),diffuse,.63)*vec3f(1.001,1.,1.031);
+  // Dentin shows through most at the neck of a tooth. The thin biting
+  // edge takes less of its warmth and transmits some of the dark cavity.
+  let edge = mix(smoothstep(208.,294.,p.y),1.-smoothstep(439.,520.,p.y),lower);
+  let side = smoothstep(92.,288.,abs(p.x-996.));
   let narrow = smoothstep(1.25,1.73,frame.params.z);
-  let attenuation = (.97+.064*front-.12*lower-.112*(1.-front)) * (1.-.196*narrow);
+  let tint = mix(vec3f(.996,1.,1.033),vec3f(.98,1.,1.075),edge);
+  let ivory = mix(vec3f(value),diffuse,.63)*tint;
+  // Light through a wide smile falls off most at the back teeth. The
+  // narrower poses already include more occlusion in the studio curves.
+  let arch = mix(.298,.248,narrow)*side;
+  let attenuation = (.984-arch-.093*lower-.094*edge) * (1.-.167*narrow);
   let color = mix(tex,ivory*frame.sun_color.w*attenuation,crown);
   let key = sun_shadow(in.pos,base);
   let aperture = smoothstep(0.,6.,frame.params.w);
   let wrap = mix(saturate(dot(n,l)),saturate((dot(n,l)+.35)/1.35),crown);
   let bounce = (.12+.46*aperture)*1.45/frame.params.z;
-  let fill = ambient(base)*bounce*(1.+crown*(.21-.11*front));
+  // The cheeks screen more of the environment at the sides of the arch.
+  let fill = ambient(base)*bounce*(1.+crown*(.055-.215*side));
   let direct = frame.sun_color.rgb*lamp.gain*(key*wrap+.052*crown*aperture*(1.-key));
   let glint = frame.sun_color.rgb*lamp.gain*key*ggx(n,v,l,.40,vec3f(.018));
   // Mouth coverage in the otherwise unused non-skin alpha channel.
