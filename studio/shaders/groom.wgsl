@@ -183,20 +183,29 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let visible = smoothstep(.08,.70,openness);
   let grazing = 1.-saturate(dot(eye,h));
   let g2 = grazing*grazing;
-  let fresnel = 1.+10.*g2*g2*grazing;
+  let fresnel = 1.+4.*g2*g2*grazing;
   let transmission = saturate(-dot(eye,l));
-  let scatter = mix(.38,1.08,visible);
+  let scatter = mix(select(.38,.84,copper),1.08,visible);
   let rim = transmission*transmission*visible*key.gain;
   let pigment = dye*absorption;
   let internal = sqrt(pigment)*(.011*tint+.026*rim);
-  let reflection = gloss*glint*highlight*fresnel*key.gain*mix(.55,1.08,visible);
+  // Recover the flash as a smooth band across neighbouring fibres. Keep
+  // the response modest at the ends and fade it when the key is behind.
+  let facing = smoothstep(-.2,.72,dot(eye,l));
+  let exposure = mix(.55+.21*facing,1.08,visible);
+  let broad = select(.028+.045*smoothstep(0.,60.,rest.y),.15,copper)*strand;
+  let band = exp(-.72*primary*primary)*broad*facing;
+  let reflection = gloss*key.gain*(glint*highlight*fresnel*exposure+band);
   let col = toe*mix(.80,1.03,visible) + pigment*scatter*(.75+seed*.51+tint*.6*key.gain)
           + sheen*(reflection+select(fill*.016*scatter,0.,copper)) + internal*scatter;
   // A hard, bright specular lobe crossing one sample can dominate an
   // entire pixel. Roll off only the unresolved peaks, before resolving.
   let amount = subpixel*pose.filterParams.x;
   let energy = 1.+.14*amount;
-  let stable = col * (energy/(1.+amount*max(0.,col.g-.045)*3.2));
+  // Copper carries bright pigment as well as specular light. Applying the
+  // black hair's shoulder to both made that lock look dull in direct light.
+  let shoulder = select(2.75,.57,copper);
+  let stable = col * (energy/(1.+amount*max(0.,col.g-.045)*shoulder));
   return StrandOut(vertex,stable,uvz,edge,flow);
 }
 
