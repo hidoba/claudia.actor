@@ -189,7 +189,7 @@ assert.deepEqual(strands,restHairs);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
 
 if (process.argv[3]) {
-  const { hairBudget, startupDensity, sampleGroom, trimBobTips, ribbonIndex, cropBounds } = await import('./groom.js');
+  const { hairBudget, startupDensity, sampleGroom, trimBobTips, ribbonIndex, cropBounds, bakeVolume, curveMasks } = await import('./groom.js');
   const strands = startupDensity();
   assert.equal(strands.percent, 100);
   assert.equal(startupDensity(25).percent, 100);
@@ -296,6 +296,24 @@ if (process.argv[3]) {
     assert.ok(Math.abs(dynamics.advance(p)-settled) < 1e-5, 'stationary head settles');
   }
   assert.ok(dynamics.values.every(Number.isFinite));
+  assert.ok(dynamics.slots.every(i=>i<252), 'guide IDs fit in the low byte');
+  assert.equal(dynamics.values.length,252*16);
+  // A posed body must be able to deflect the falling tips independently
+  // of the camera. The two paths differ only in the contact input.
+  const contact=bobDynamics(full,19,41), free=bobDynamics(full,19,41);
+  const p=fixed.slice();
+  p[16]=1/60;
+  const raised=rest.slice();
+  for(const id of [1142,21424,482,68]) raised[id*6+1]+=65;
+  for(let i=0;i<36;i++) {
+    assert.ok(contact.advance(p,raised)<.032,'contact stays within the maximum swing');
+    free.advance(p);
+  }
+  assert.ok(contact.values.every(Number.isFinite),'finite motion after collision');
+  assert.ok(contact.values.some((x,i)=>i%16===5 && Math.abs(x-free.values[i])>.0001),
+    'the raised shoulder displaces the tips');
+  for(let i=3;i<contact.values.length;i+=4)assert.ok(contact.values[i]>=0 && contact.values[i]<=1);
+
   const [,n,wisps,clip] = new Uint32Array(full,0,4);
   assert.deepEqual([n,wisps,clip], [91461,7725,1344]);
   assert.ok(mobile.subarray(16,16+12*clip).equals(data.subarray(16,16+12*clip)), 'same clip and pin');
@@ -321,7 +339,34 @@ if (process.argv[3]) {
     }
     assert.equal(at, out.byteLength);
     assert.deepEqual(kinds, new Set([0,1,2,3]), 'black hair, copper, star and pin');
-    const pool=Math.ceil(n*.62);
+    const before=bytes.slice();
+    bakeVolume(blob,out,controls);
+    assert.deepEqual(bytes.subarray(0,clip*12),before.subarray(0,clip*12));
+    let min=63,max=0;
+    for(let i=clip*12;i<bytes.length;i+=12) {
+      const packed=(bytes[i+7]|bytes[i+11]<<8);
+      const old=(before[i+7]|before[i+11]<<8)/65535;
+      assert.ok(Math.abs((packed>>6)/1023-old)<.00049,'bend error is below half a step');
+      min=Math.min(min,packed&63);
+      max=Math.max(max,packed&63);
+    }
+    assert.ok(min<10 && max>45,'both shaded and exposed knots');
+    if(points[0]===55) {
+      const masks=curveMasks(out,clip,n);
+      assert.equal(masks.length,n);
+      for(const mask of masks) {
+        let last=-1;
+        for(let k=0;k<43;k++) {
+          const block=Math.min(12,Math.floor(k/3));
+          const skip=(mask>>2*block)&3;
+          const point=k+block+Number(block<12 && k-3*block>=skip);
+          assert.ok(point>last && point<=last+2);
+          if(k>=36)assert.equal(point,k+12,'all tip samples retained');
+          last=point;
+        }
+      }
+    }
+    const pool=Math.ceil(n*(points[0]===55 ? .76 : .68));
     const slots=hair.slots.slice(), order=ribbonIndex(out,slots,clip,n,points,pool);
     for(let i=1;i<slots.length;i++){
       assert.equal(slots[i]&65535,hair.slots[i]);

@@ -3,7 +3,7 @@
 struct GroomPose {
   head: mat4x4f,
   params: vec4f, // dt, opaque order offset, crop padding in mm, render scale
-  filterParams: vec4f, // x = anti-flicker strength, y = density compensation, zw = clip plane scales
+  filterParams: vec4f, // x = anti-flicker strength, abs(y) = width, negative for simplified curves, zw = clip plane scales
 }
 struct Point {
   xy: u32,
@@ -13,12 +13,15 @@ struct Point {
 @group(1) @binding(0) var<uniform> pose: GroomPose;
 @group(1) @binding(1) var<storage, read> points: array<Point>;
 struct GuideBend { middle: vec4f, end: vec4f, first: vec4f, second: vec4f }
-struct Dynamics { guides: array<GuideBend,192>, slot: array<u32> }
+struct Dynamics { guides: array<GuideBend,252>, slot: array<u32> }
 @group(1) @binding(2) var<storage, read> motion: Dynamics;
 override SHORT: u32;
 override CLIP: u32;
 override SHORT_POINTS: u32;
 override LONG_POINTS: u32;
+override DIRECTIONAL: bool;
+override PROXY: bool;
+override MASK_OFFSET: u32;
 override SHADOW: bool = false;
 override FINE: bool = false;
 
@@ -27,6 +30,7 @@ struct StrandOut {
   @location(0) @interpolate(perspective, centroid) lit: vec3f,
   @location(1) @interpolate(perspective, centroid) shadowUV: vec3f,
   @location(2) edge: vec2f,
+  @location(3) flow: vec2f,
 }
 
 override REUSE: bool = false;
@@ -37,6 +41,18 @@ struct LightSample { r: f32, g: f32, b: f32 }
   var i = instance;
   if (!SHADOW && !FINE && i != 0u && pose.params.y > 0.) {
     i = motion.slot[u32(pose.params.y)+instance];
+  }
+  var k = v / 2u;
+  if (i != 0u) {
+    if (SHADOW && PROXY) {
+      k *= 2u;
+    } else if (!SHADOW && i <= SHORT && pose.filterParams.y < 0.) {
+      let block = min(12u,k/3u);
+      let local = k-3u*block;
+      let skip = (motion.slot[MASK_OFFSET+i-1u] >> (block*2u)) & 3u;
+      k += block + select(0u,1u,block<12u && local>=skip);
+    }
+    return ribbon(2u*k+(v & 1u),i);
   }
   return ribbon(v,i);
 }
@@ -50,11 +66,11 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let strandBinding = motion.slot[i];
   if (!SHADOW && i != 0u && pose.params.z > 0.) {
     let center = frame.view_proj * (pose.head * vec4f(rest,1.));
-    let padding = (f32(strandBinding >> 16u)+pose.params.z)*pose.filterParams.zw;
+    let padding = (f32(strandBinding >> 16u)*select(1.,2.,pose.filterParams.y<0.)+pose.params.z)*pose.filterParams.zw;
     if (any(abs(center.xy) > vec2f(center.w)+padding)) {
       // Both adjacent segments are wholly beyond the same clip plane.
       // Keep that plane exclusion even if only one endpoint exits early.
-      return StrandOut(center,vec3f(0.),vec3f(0.),vec2f(0.));
+      return StrandOut(center,vec3f(0.),vec3f(0.),vec2f(0.),vec2f(0.));
     }
   }
   let material = select((strandBinding >> 8u) & 255u, p.z_width_material >> 24u, i == 0u);
@@ -63,9 +79,14 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let axis = unpack4x8snorm(p.tangent_bend);
   var x = rest;
   var tangent = axis.xyz;
+  var speed = 0.;
+  var tip = 1.;
+  let openness = f32((p.z_width_material >> 24u) & 63u)/63.;
   if (i != 0u) {
     let g = motion.guides[strandBinding & 255u];
-    let f = f32(((p.tangent_bend >> 16u) & 0xff00u) | (p.z_width_material >> 24u)) / 65535.;
+    let f = f32(((p.tangent_bend >> 22u) & 0x3fcu) | (p.z_width_material >> 30u)) / 1023.;
+    tip = smoothstep(.87,.98,f);
+    speed = mix(g.middle.w,g.end.w,saturate(2.*f-1.));
     let upper = f <= .5;
     let u = select(2.*f-1.,2.*f,upper);
     let w = select(vec2f(1.+u*u*(u-2.),u*(.5+u*(1.-.5*u))),
@@ -93,24 +114,34 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
     let diffuse = .42 + .6 * key.gain * abs(dot(t, l));
     let shine = pow(abs(dot(normalize(l + eye), t)), 28.) * .043;
     let c = select(vec3f(.010, .013, .010), albedo * diffuse + shine * key.gain, kind >= 2u);
-    return StrandOut(frame.view_proj * vec4f(pos, 1.), c, uvz, vec2f(0.,2.));
+    return StrandOut(frame.view_proj * vec4f(pos, 1.), c, uvz, vec2f(0.,2.),vec2f(0.));
   }
   let side = select(-1., 1., (v & 1u) == 1u);
-  let width = select(pose.filterParams.y, 1., i > SHORT);
-  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * width * select(1., 4., SHADOW);
+  let width = select(abs(pose.filterParams.y), 1., i > SHORT);
+  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * width * select(1.,select(4.,6.4,PROXY && i<=SHORT),SHADOW);
   let across = cross(t, select(eye, l, SHADOW));
   let acrossUnit = across * inverseSqrt(max(1.e-6, dot(across, across))) * side;
   if (SHADOW) {
-    return StrandOut(frame.sun_view_proj * vec4f(pos + radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec2f(0.));
+    return StrandOut(frame.sun_view_proj * vec4f(pos + radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec2f(0.), vec2f(0.));
   }
   let pixels = frame.params.y * pose.params.w;
   let r = radius * pixels;
-  let offset = select(radius, (r + .5) / pixels, FINE) * acrossUnit;
+  // Minimum projected width only inside dense locks. Fade to the real
+  // fibre radius at the tips, silhouette and for every fine strand.
+  let core = (1.-smoothstep(.30,.47,openness))*(1.-tip);
+  let solidWidth = max(radius,core*.215/pixels);
+  let offset = select(solidWidth, (r + .5) / pixels, FINE) * acrossUnit;
   let vertex = frame.view_proj * vec4f(pos + offset,1.);
   let edge = vec2f(side * (r + .5),r);
+  // Orient the filter on the actual projected curve. The signed direction
+  // is arbitrary, so choose the same hemisphere on neighbouring strands.
+  let dt = frame.view_proj * vec4f(t,0.);
+  let axisPx = (dt.xy-vertex.xy*(dt.w/vertex.w))*frame.viewport.xy*vec2f(1.,-1.);
+  let flow = select(vec2f(0.),axisPx * inverseSqrt(max(1.e-7,dot(axisPx,axisPx))) *
+      select(-1.,1.,axisPx.y>=0.) * (.55+.45*speed),DIRECTIONAL);
   if (REUSE) {
     let c = lighting[index-CLIP];
-    return StrandOut(vertex,vec3f(c.r,c.g,c.b),uvz,edge);
+    return StrandOut(vertex,vec3f(c.r,c.g,c.b),uvz,edge,flow);
   }
   // Two lobes travelling along the tangent, a pale surface reflection
   // and a wider one tinted by pigment. Variation follows the entire strand.
@@ -140,15 +171,33 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   // keeping strand-to-strand variation and both moving specular lobes.
   let subpixel = 1. - smoothstep(.18, .64, r);
   let grain2 = grain * grain;
-  let fleck = mix(grain2 * grain2, .2, pose.filterParams.x * subpixel);
+  let fleck = mix(grain2 * grain2, .2, saturate(pose.filterParams.x*(1.+.62*speed)) * subpixel);
   let highlight = select((.063 + 2.12 * seed2) * (.21 + 4.3*fleck) * strand,
                          .19 + 3.7 * fleck, copper);
   // Interactive and playback use a different transfer curve without
   // the portrait film toe. Keep the same black point on those views.
   let toe = select(vec3f(.012,.015,.010),vec3f(0.),copper || frame.sh[7].w > .5);
-  let col = toe + dye * absorption * (.75 + seed * .51 + tint * .6 * key.gain)
-          + sheen * (gloss * glint * highlight * key.gain + select(fill * .016, 0., copper));
-  return StrandOut(vertex,col,uvz,edge);
+  // Approximate surface reflection, transmitted light and tinted internal
+  // reflection in the existing vertex pass. Use the exposed solid angle
+  // for indirect attenuation and keep the cast shadow map for the key.
+  let visible = smoothstep(.08,.70,openness);
+  let grazing = 1.-saturate(dot(eye,h));
+  let g2 = grazing*grazing;
+  let fresnel = 1.+10.*g2*g2*grazing;
+  let transmission = saturate(-dot(eye,l));
+  let scatter = mix(.38,1.08,visible);
+  let rim = transmission*transmission*visible*key.gain;
+  let pigment = dye*absorption;
+  let internal = sqrt(pigment)*(.011*tint+.026*rim);
+  let reflection = gloss*glint*highlight*fresnel*key.gain*mix(.55,1.08,visible);
+  let col = toe*mix(.80,1.03,visible) + pigment*scatter*(.75+seed*.51+tint*.6*key.gain)
+          + sheen*(reflection+select(fill*.016*scatter,0.,copper)) + internal*scatter;
+  // A hard, bright specular lobe crossing one sample can dominate an
+  // entire pixel. Roll off only the unresolved peaks, before resolving.
+  let amount = subpixel*pose.filterParams.x;
+  let energy = 1.+.14*amount;
+  let stable = col * (energy/(1.+amount*max(0.,col.g-.045)*3.2));
+  return StrandOut(vertex,stable,uvz,edge,flow);
 }
 
 fn shade_strand(in: StrandOut) -> vec4f {
@@ -171,7 +220,7 @@ struct LensStrand {
 @fragment fn fs_layer_lens(in: StrandOut) -> LensStrand {
   let c = shade_strand(in);
   let r = clamp(frame.optics.z*(1.-frame.optics.y*in.clip.w),-frame.optics.w,frame.optics.w);
-  return LensStrand(c,vec4f(r*c.a,0.,0.,c.a));
+  return LensStrand(c,vec4f(r*c.a,in.flow*c.a,c.a));
 }
 
 @fragment fn fs(in: StrandOut) -> SceneOut {
