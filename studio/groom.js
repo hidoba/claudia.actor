@@ -65,6 +65,16 @@ import { bobDynamics } from './hair-dynamics.js';
 const fullSamples = [19, 41], compactSamples = [13, 29];
 const BOB6 = 0x36424f42, BOB7 = 0x37424f42;
 
+// Portraits use every point without changing the live view's zoom hysteresis.
+export function curveLod(adaptive) {
+  let reduced = false;
+  return (zoom, plate) => {
+    if (plate) return false;
+    reduced = adaptive && zoom < (reduced ? 1.65 : 1.5);
+    return reduced;
+  };
+}
+
 // Count completed frames like the FPS display. Two slow windows prevent a
 // single long frame from costing a whole level of detail. Never bounce back
 // and forth, and keep an explicit selection across WebGPU device recovery.
@@ -461,6 +471,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     const batch = mobile ? 2048 : count;
     for (let i=0; i<count; i+=batch) pass.draw(2*points, Math.min(batch,count-i), 0, first+i);
   }
+  const reduceCurves = curveLod(adaptive);
   let reduced = false;
   function strands(pass, [accessory, core, veil]) {
     pass.setPipeline(accessory);
@@ -512,7 +523,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       lensInputs = {color:resolved,radius,pose};
     } else inputs = bind(pairLayout,resolved,resolved);
   }
-  let lag = 0, speed = 0;
+  let lag = 0;
   return {
     pose,
     setScene(w,h,color,depth) {
@@ -524,9 +535,6 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     prepare(w,h,plate,head,forLens,uniforms,zoom,hold,skin) {
       if (!hold) {
         lag = hair.advance(head,skin);
-        let sum = 0;
-        for(let i=7;i<hair.values.length;i+=16) sum+=hair.values[i];
-        speed=Math.min(1,2*sum/(hair.values.length/16));
         device.queue.writeBuffer(dynamics,0,hair.values);
       }
       head[17]=0;
@@ -539,9 +547,9 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       const x = Math.ceil(w*factor), y = Math.ceil(h*factor);
       // Even at native resolution DOF needs the fine strands' opacity.
       const separate = !plate && (forLens || factor < 1 || filter !== 0);
-      head[20] = plate ? 0 : Math.min(.98,strengths[filter]*(1.+(hold?0:.19*speed)));
+      head[20] = plate ? 0 : Math.min(.98,strengths[filter]*(1.+.19*hair.speed));
       // Hysteresis keeps a scroll near the boundary from toggling detail.
-      reduced = adaptive && !plate && zoom*factor < (reduced ? 1.65 : 1.5);
+      reduced = reduceCurves(zoom*factor, plate);
       head[21] = reduced ? -widthScale : widthScale;
       head[18] = 0;
       if (culling && !plate && zoom>=1.35) cropBounds(uniforms,head,lag,y/h);

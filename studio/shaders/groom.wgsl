@@ -136,7 +136,9 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   // Orient the filter on the actual projected curve. The signed direction
   // is arbitrary, so choose the same hemisphere on neighbouring strands.
   let dt = frame.view_proj * vec4f(t,0.);
-  let axisPx = (dt.xy-vertex.xy*(dt.w/vertex.w))*frame.viewport.xy*vec2f(1.,-1.);
+  // Normalization cancels the perspective derivative's w² denominator.
+  // Keep the numerator finite even for points crossing the camera plane.
+  let axisPx = (dt.xy*vertex.w-vertex.xy*dt.w)*frame.viewport.xy*vec2f(1.,-1.);
   let flow = select(vec2f(0.),axisPx * inverseSqrt(max(1.e-7,dot(axisPx,axisPx))) *
       select(-1.,1.,axisPx.y>=0.) * (.55+.45*speed),DIRECTIONAL);
   if (REUSE) {

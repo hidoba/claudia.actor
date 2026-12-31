@@ -189,7 +189,14 @@ assert.deepEqual(strands,restHairs);
 console.log('Claudia WebAssembly passed with', count, 'vertices and', indices.length / 3, 'triangles');
 
 if (process.argv[3]) {
-  const { hairBudget, startupDensity, sampleGroom, trimBobTips, ribbonIndex, cropBounds, bakeVolume, curveMasks } = await import('./groom.js');
+  const { hairBudget, startupDensity, sampleGroom, trimBobTips, ribbonIndex, cropBounds, bakeVolume, curveMasks, curveLod } = await import('./groom.js');
+  const detail = curveLod(true);
+  assert.equal(detail(1.4, false), true);
+  assert.equal(detail(1.6, true), false, 'portraits always use full curves');
+  assert.equal(detail(1.6, false), true, 'capture preserves the live detail threshold');
+  assert.equal(detail(1.7, false), false);
+  assert.equal(detail(1.6, false), false);
+  assert.equal(curveLod(false)(1.2, false), false, 'fixed detail stays full');
   const strands = startupDensity();
   assert.equal(strands.percent, 100);
   assert.equal(startupDensity(25).percent, 100);
@@ -298,6 +305,25 @@ if (process.argv[3]) {
   assert.ok(dynamics.values.every(Number.isFinite));
   assert.ok(dynamics.slots.every(i=>i<252), 'guide IDs fit in the low byte');
   assert.equal(dynamics.values.length,252*16);
+  // Compare the guide-weighted estimate with a direct average over strands.
+  const moving = fixed.slice();
+  moving[16]=-1;
+  small.advance(moving);
+  moving[16]=1/60;
+  assert.equal(small.speed,0,'reset clears motion filtering');
+  moving[12]+=2;
+  small.advance(moving);
+  let speed=0;
+  const occupied=new Set();
+  for(const id of small.slots.subarray(1)) {
+    occupied.add(id);
+    speed+=small.values[id*16+7];
+  }
+  assert.ok(speed>0);
+  assert.equal(small.speed,Math.min(1,2*speed/(small.slots.length-1)));
+  for(let i=0;i<small.values.length;i+=16) {
+    if(!occupied.has(i/16)) assert.equal(small.values[i+7],0,'empty guides stay at rest');
+  }
   // A posed body must be able to deflect the falling tips independently
   // of the camera. The two paths differ only in the contact input.
   const contact=bobDynamics(full,19,41), free=bobDynamics(full,19,41);

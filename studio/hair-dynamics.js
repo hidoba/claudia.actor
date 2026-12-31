@@ -34,6 +34,7 @@ export function createHangingHair(hair, pose, rotations) {
     const h = reset ? 0 : dt/steps;
     let maxLag = 0;
     for (let g = 0; g < count; g++) {
+      if (hair.members && !hair.members[g]) continue;
       const o = 6*g, j = 3*g, history = 12*g, q = 16*g;
       const m = pose.matrix, rest = hair.rootTip, joint = hair.restJoint;
       for (let k = 0; k < 3; k++) {
@@ -167,12 +168,12 @@ export function bobDynamics(blob, shortPoints, longPoints) {
     for(let k=0;k<6;k++) rootTip[6*i+k]/=members[i];
     for(let k=0;k<3;k++) restJoint[3*i+k]/=members[i];
   }
-  const hair = {rootTip,restJoint,rootFace:new Uint32Array(count),frequencyHz:3.35,maxLagM:.031};
+  const hair = {rootTip,restJoint,members,rootFace:new Uint32Array(count),frequencyHz:3.35,maxLagM:.031};
   const identity = {matrix:[1,0,0,0,0,1,0,0,0,0,1,0], slots:new Map([[0,0]])};
   const simulate = createHangingHair(hair,identity,new Uint32Array(count));
   const values = new Float32Array(count*16);
   const transform = new Float64Array(16);
-  let ready=false;
+  let ready=false, speed=0;
   // Landmarks on Claudia's posed LOD0 bust. Inset the collision axes
   // from the visible surface. Positions arrive in mm with Y up.
   const capsules=Array.from({length:3},()=>new Float64Array(8));
@@ -199,8 +200,12 @@ export function bobDynamics(blob, shortPoints, longPoints) {
       m[4*k]=p[j]*s; m[4*k+1]=-p[j+2]*s; m[4*k+2]=p[j+1]*s;
     }
     const lag=simulate(m,ready ? p[16] : -1,true,values,skin && skin.length>=21425*6 ? contacts(skin,p) : null);
+    // Tip speeds are stored per guide, but the filter covers the entire cut.
+    let sum=0;
+    for(let i=0;i<count;i++) sum+=members[i]*values[i*16+7];
+    speed=Math.min(1,2*sum/Math.max(1,short+long));
     ready=true;
     return lag;
   }
-  return {advance,values,slots};
+  return {advance,values,slots,get speed() { return speed; }};
 }
