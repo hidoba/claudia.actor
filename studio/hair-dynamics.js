@@ -82,11 +82,11 @@ export function createHangingHair(hair, pose, rotations) {
             for (const c of capsules) {
               const x=parent[0]+node[0]-c[0], y=parent[1]+node[1]-c[1], z=parent[2]+node[2]-c[2];
               const t=Math.max(0,Math.min(1,(x*c[3]+y*c[4]+z*c[5])*c[7]));
-              const a=x-t*c[3], b=y-t*c[4], d=z-t*c[5];
-              const r2=a*a+b*b+d*d;
+              const dx=x-t*c[3], dy=y-t*c[4], dz=z-t*c[5];
+              const r2=dx*dx+dy*dy+dz*dz;
               if (r2>=c[6]*c[6] || r2<1.e-10) continue;
               const r=Math.sqrt(r2);
-              contactNormal[0]=a/r; contactNormal[1]=b/r; contactNormal[2]=d/r;
+              contactNormal[0]=dx/r; contactNormal[1]=dy/r; contactNormal[2]=dz/r;
               const push=(c[6]-r)*Math.min(.4,5200*h*h);
               for(let k=0;k<3;k++)node[k]+=push*contactNormal[k];
               friction=Math.min(.18,12*h);
@@ -136,6 +136,14 @@ export function createHangingHair(hair, pose, rotations) {
 }
 
 
+// Store the start, axis, radius and inverse squared length in solver space.
+function capsule(c,x,y,z,X,Y,Z,radius) {
+  c[0]=x*.001; c[1]=-z*.001; c[2]=y*.001;
+  c[3]=(X-x)*.001; c[4]=(z-Z)*.001; c[5]=(Y-y)*.001;
+  c[6]=radius*.001;
+  c[7]=1/Math.max(1.e-10,c[3]*c[3]+c[4]*c[4]+c[5]*c[5]);
+}
+
 // Map the spline controls to hanging guides. Group by azimuth,
 // cut height and root height so neighbouring strands bend together.
 export function bobDynamics(blob, shortPoints, longPoints) {
@@ -177,12 +185,6 @@ export function bobDynamics(blob, shortPoints, longPoints) {
   // Landmarks on Claudia's posed LOD0 bust. Inset the collision axes
   // from the visible surface. Positions arrive in mm with Y up.
   const capsules=Array.from({length:3},()=>new Float64Array(8));
-  function capsule(c,x,y,z,X,Y,Z,radius) {
-    c[0]=x*.001; c[1]=-z*.001; c[2]=y*.001;
-    c[3]=(X-x)*.001; c[4]=(z-Z)*.001; c[5]=(Y-y)*.001;
-    c[6]=radius*.001;
-    c[7]=1/Math.max(1.e-10,c[3]*c[3]+c[4]*c[4]+c[5]*c[5]);
-  }
   function contacts(v,p) {
     const l=1142*6,r=21424*6;
     const x=(v[l]+v[r])*.5,y=(v[l+1]+v[r+1])*.5,z=(v[l+2]+v[r+2])*.5;
