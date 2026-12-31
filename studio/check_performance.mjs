@@ -99,6 +99,9 @@ const spans = new Map([
 const head = [], torso = [], gap = [], blink = [];
 for (let n = 0; n < 240; n++) {
   step(n);
+  const lipSpan = Math.hypot(...[0,1,2].map(j=>mesh[9271*6+j]-mesh[8029*6+j]));
+  assert.ok(lipSpan < 71, 'recorded smile stays within the calibrated width at '+n);
+  if (n === 228) assert.ok(lipSpan > 67, 'recorded grin still spreads the lips');
   assert.deepEqual(stage(), initial, 'the lights and exposure stay fixed');
   if (n === 220) assert.ok(frame[91]/flashRange2() > 1.20, 'lean reaches the brighter part of the flash');
   assert.deepEqual(frame.subarray(0,16), camera);
@@ -342,6 +345,16 @@ for(let i=0;i<count;i++){
   const cornerWidth = Math.abs([0,1,2].reduce((sum,j) =>
     sum + skull[j]*(mesh[9271*6+j]-mesh[8029*6+j]),0));
   assert.ok(cornerWidth < 70.1, 'bounded smile at '+i);
+  const meanCorner = axis => (headLocal(8029,axis)+headLocal(9271,axis))*.5;
+  const cornerHeight = meanCorner(4) - .5*(headLocal(18638,4)+headLocal(8442,4));
+  const cornerDepth = headLocal(18638,8)-meanCorner(8);
+  assert.ok(cornerHeight < 9.5, 'corners stay close to the lip opening at '+i);
+  assert.ok(cornerDepth < 23.2, 'corners do not recede too far at '+i);
+  if (i===251) {
+    const openingHeight = headLocal(18638,4)-headLocal(8442,4);
+    assert.ok(cornerHeight > 5 && openingHeight > 9 && openingHeight < 12, 'preserve the open smile');
+    assert.ok(headLocal(9986,8) > -5 && headLocal(19204,8) > -1, 'outer upper lip retains volume');
+  }
   if (i===kiss) {
     assert.ok(cornerWidth > 37 && cornerWidth < 40, 'kiss keeps the lip corners apart');
     assert.ok(headLocal(12268,8)>21 && headLocal(8891,8)>19, 'both lips project forward');

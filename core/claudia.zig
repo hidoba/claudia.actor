@@ -23,6 +23,28 @@ pub fn cheekWeight(pos: [3]f32) f32 {
         ramp((-y - 12) / 20) * ramp((edge + y) / (edge - 35));
 }
 
+// Shape Claudia's outer lips in bind space. Carry the upper and lower
+// rims together as the corners rise, preserving the measured mouth span.
+// Keep a little volume under the lateral upper lip as it stretches.
+pub fn fitSmile(vertices: []const types.Vertex, statics: []const types.Static, first: usize, delta: [][3]f32) void {
+    for (delta, first..) |*d, k| {
+        const p = vertices[k].pos;
+        const x = @abs(p[0] - 0.8);
+        const y = @abs(p[1] + 68);
+        if (x < 4 or x > 42 or y > 18 or p[2] < -16) continue;
+        const local = ramp((42 - x) / 17) * ramp((18 - y) / 14) * ramp((p[2] + 16) / 14);
+        const corner = local * ramp((x - 7) / 16);
+        const upper = local * ramp((x - 4) / 11) * ramp((26 - x) / 6) *
+            ramp((0.585 - statics[k].uv[1]) / 0.009) * ramp((p[2] + 4) / 8);
+        const roll = upper * ramp((statics[k].uv[1] - 0.545) / 0.024);
+        const lift = d[1];
+        const pull = -d[2];
+        d[0] += 0.085 * d[0] * roll;
+        d[1] -= lift * (0.178 * corner + 0.104 * roll);
+        d[2] += pull * (0.17 * corner + 0.165 * roll);
+    }
+}
+
 pub const Reader = struct {
     data: []const u8,
 
@@ -99,6 +121,10 @@ pub const Reader = struct {
                         d[2] -= 0.75 * w * @max(0, d[2]);
                     }
                 },
+                else => {},
+            };
+            if (material == .skin and statics[0].uv[0] >= 0) switch (channel) {
+                .lip_corner_puller_l, .lip_corner_puller_r, .dimpler_l, .dimpler_r => fitSmile(vertices, statics, first, delta),
                 else => {},
             };
             m.* = .{ .channel = channel, .first = first, .delta = delta };
