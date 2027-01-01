@@ -136,6 +136,7 @@ fn foldEdge(side: u32, u: f32) -> f32 {
   var wingFade = 0.;
   var tissue = 0.;
   var cavity = 0.;
+  var nostril = 0.;
   if (STUDIO) {
     // Sample the two nearest V10 fold levels as the lid closes. The spare
     // eye tile holds four rows on the same texel grid as the skin atlas.
@@ -219,12 +220,14 @@ fn foldEdge(side: u32, u: f32) -> f32 {
     // MetaHuman repeats this tile 44 times over the face chart. Its crossed
     // furrows then bound bumps about half a millimetre wide, and read as
     // grain. Larger cells look like triangles.
+    nostril = face * smoothstep(1.35, .85, length((vec2f(abs(region.x-.5),region.y)*2048. - vec2f(80.,1036.))/vec2f(44.,40.)));
     let tile = textureSampleBias(clothes_detail, samp, in.uv * 44., -.35);
     // The nose is finer and smoother than the cheeks around it.
     let fine = max(nose,smoothstep(.105,.07,centre)*smoothstep(.43,.46,region.y)*smoothstep(.525,.50,region.y));
     // Pores belong to the face. They thin out down the neck, and the
     // shoulders have none that the eye can see.
-    let weight = face * (1. - .93 * lip) * (1. - .7 * lid) * (1. - .25 * fine);
+    // The floor and the walls of the nostril are smooth, and mostly dry.
+    let weight = face * (1. - .93 * lip) * (1. - .7 * lid) * (1. - .25 * fine) * (1. - .8 * nostril);
     let pore = (tile.z - .19) * weight;
     let ridge = (tile.w - .14) * weight;
     let slope = (detail.xy - 128./255.) * (1.5 * (1.-lip) + .75 * lip) + (tile.xy - 128./255.) * (.72 * weight);
@@ -390,7 +393,7 @@ fn foldEdge(side: u32, u: f32) -> f32 {
     let vestibule = (1.-smoothstep(.76,1.30,length(recess)))
                   * (1.-smoothstep(.74,.924,in.ao_thickness.x));
     diffuse += profile*rim*(1.-slant)*vec3f(.15,.14,.12)*(1.-vestibule);
-    shine *= 1.-.99*vestibule;
+    shine *= (1.-.99*vestibule) * (1.-.72*nostril);
     // Leave a warm transition at the sill before the deep shadow.
     let wall = vestibule * smoothstep(.69,.85,in.ao_thickness.x);
     albedo += wall*vec3f(.15,.040,.026) + vestibule*vec3f(.019,.006,.003);

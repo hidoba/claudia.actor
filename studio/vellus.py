@@ -117,7 +117,10 @@ def grow(skin, normal, uv, faces, seed=271):
     out = np.zeros(count, CURVE)
     out["root"], out["next"] = tri[:, 0], tri[:, 1]
     out["points"], out["radii"] = points, thick
-    return out
+    # The floor of the nostril turns toward the camera, where a hair reads as
+    # a bright scratch. Drop those last, so every other hair stays the same.
+    u, v = abs(at[:, 0] - 0.5) * 2048, at[:, 1] * 2048
+    return out[np.hypot((u - 80) / 46, (v - 1030) / 40) > 1]
 
 
 def replace(path, target=None):

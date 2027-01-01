@@ -498,6 +498,35 @@ def clear_sill(value, width, feather):
     return value
 
 
+def clear_nostril(value, hole=False):
+    """Replace the rings painted around each nostril with one soft gradient.
+
+    The base colour has a brown arch over the opening and a second ring under
+    it. The normal map has a raised ridge and ripples inside the same ring. At
+    eye level they look like lines drawn on the rim. Shadow and occlusion
+    already shade the opening.
+    """
+    from scipy.ndimage import gaussian_filter
+
+    step = 2048 / len(value)
+    region = (slice(int(940 / step), int(1116 / step)), slice(int(824 / step), int(1224 / step)))
+    part = value[region]
+    flat = part.reshape(*part.shape[:2], -1)
+    y, x = (np.mgrid[: part.shape[0], : part.shape[1]] + 0.5) * step
+    u, y = abs(x + 824 - 1024), y + 940
+    ring = np.hypot((u - 80) / 46, (y - 1026) / 37)
+    known = smooth(1.02, 1.3, ring) + 1e-5
+    # The atlas ends below the outer corner of the wing.
+    fill = np.dstack([gaussian_filter(flat[:, :, c] * known, 13 / step) for c in range(flat.shape[2])])
+    fill /= gaussian_filter(known, 13 / step)[:, :, None]
+    if hole:
+        depth = smooth(0.84, 0.30, np.hypot((u - 80) / 46, (y - 1028) / 37))[:, :, None]
+        fill *= (1 - depth) + depth * np.array([0.20, 0.060, 0.045])
+    flat += (fill - flat) * (1 - smooth(1.0, 1.3, ring))[:, :, None]
+    value[region] = flat.reshape(part.shape)
+    return value
+
+
 def clear_muzzle(skin):
     """Even out the skin around the lips.
 
@@ -556,9 +585,9 @@ def face_maps(w):
     # falls off first here, which otherwise leaves a narrow orange fringe.
     border = 4 * mask * (1 - mask) * upper
     skin += border[:, :, None] * [0.028, 0.026, 0.044]
-    save("skin-albedo", encode(clear_sill(clear_muzzle(skin), 7, 7)), 98)
+    save("skin-albedo", encode(clear_nostril(clear_sill(clear_muzzle(skin), 7, 7), hole=True)), 98)
     # UE normal maps point along +v in green. Super Real uses -v.
-    normal = clear_sill(rgb(w / "studio165/OralNormal165", 1024), 6, 6)
+    normal = clear_nostril(clear_sill(rgb(w / "studio165/OralNormal165", 1024), 6, 6))
     for i, channel in enumerate("xy"):
         save("skin-detail-" + channel, 128/255 + (1 - 2*i) * (normal[:, :, i] - 0.5), 98)
     wet = rgb(w / "cycles171/T_Vermilion", 1024)[:, :, 0]
@@ -568,7 +597,7 @@ def face_maps(w):
 
     pits = cavity - gaussian_filter(cavity, 4)
     save("skin-detail-z", 0.395 - 0.078 * np.clip(wet * 2, 0, 1) + 0.11 * pits)
-    save("skin-detail-w", clear_sill(1 - 0.39 * np.maximum(pits, 0), 11, 5), 96)
+    save("skin-detail-w", clear_nostril(clear_sill(1 - 0.39 * np.maximum(pits, 0), 11, 5)), 96)
 
 
 def textures(w, micro, source):

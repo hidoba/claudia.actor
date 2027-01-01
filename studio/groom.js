@@ -304,7 +304,7 @@ export function curveMasks(target,clip,count) {
   return masks;
 }
 
-export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile, frame, source, recovering }) {
+export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile, frame, source, recovering, lashCount = 0 }) {
   const blob = await decodePacket(packet);
   const [magic, count, wisps, clip] = new Uint32Array(blob, 0, 4);
   const controls = mobile ? compactSamples : fullSamples;
@@ -378,13 +378,18 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   const occluder = targets => pipeline({ ...scene, file:'groom_depth', buffers:[vertexStream],
     targets:targets.map(t=>({...t,writeMask:0})) });
   const strengths = [0, .56, .94];
-  const [native, scaled, focused, shadow, occlude, occludeLens, composites] = await Promise.all([
+  const [native, scaled, focused, shadow, occlude, occludeLens, lashes, composites] = await Promise.all([
     cut(full, targets),
     cut(layer, [{format, blend: {color: over, alpha: over}}]),
     cut(lensLayer, lensLayer.targets.map(t => ({...t, blend:{color:over,alpha:over}}))),
     pipeline({ ...shader, ...strips, layouts: [shadowLayout, layout],
       constants: { ...shader.constants, SHADOW: 1 }, depthStencil: scene.depthStencil }),
     occluder(layer.targets), occluder(lensLayer.targets),
+    // Lashes reach past the face, where the body layer has no depth to
+    // focus on. With depth of field they join the scalp hair's layer.
+    pipeline({ ...scene, ...strips, file:'hair', entry:'fs_layer_lens', constants:{STUDIO:1,LASHES:2},
+      targets: lensLayer.targets.map(t => ({...t, blend:{color:over,alpha:over}})),
+      depthStencil: { ...scene.depthStencil, depthWriteEnabled: false } }),
     Promise.all(strengths.map(strength => pipeline({
       file: 'sss', entry: 'fs_groom', layouts: [...scene.layouts, pairLayout],
       constants: { STUDIO: 1, GROOM_FILTER: strength },
@@ -583,6 +588,10 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
         pass.setVertexBuffer(0,vertices);
         pass.setIndexBuffer(indices,'uint32');
         for (const part of opaque) pass.drawIndexed(part.count,1,part.first);
+      }
+      if (lensInputs && lashCount) {
+        pass.setPipeline(lashes);
+        pass.draw(14, lashCount);
       }
       strands(pass,lensInputs ? focused : scaled);
       pass.end();

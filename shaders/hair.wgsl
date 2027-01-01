@@ -11,6 +11,10 @@ struct Varyings {
   @location(4) @interpolate(perspective, centroid) bleed: vec4f, // light that the skin blur adds on the hair, a = px beside it in which it shades the skin
 }
 
+// Depth of field blurs the lashes with the scalp hair, at their own distance.
+// 0 draws every strand, 1 leaves the lashes out, 2 draws only the lashes.
+override LASHES: i32 = 0;
+
 const FUZZ = 0.0;
 const BROW = 1.0;
 const LASH = 2.0;
@@ -21,6 +25,9 @@ const SHUT_LASH = 4.0;
   let look = hair[first - 1u];
   let k = max(v / 2u, 1u);
   let p = hair[first + k];
+  if (LASHES > 0 && (LASHES == 2) != (look.w == LASH || look.w == SHUT_LASH)) {
+    return Varyings(vec4f(0.,0.,-1.,1.),vec4f(0.),vec4f(0.),vec4f(0.),vec3f(0.,0.,1.),vec4f(0.));
+  }
   let to_eye = normalize(frame.camera.xyz - p.xyz);
   let key = key_at(p.xyz);
   let l = key.direction;
@@ -127,7 +134,7 @@ fn lobe(x: f32, width: f32) -> f32 {
   return exp(-0.5 * x * x / (width * width)) / (2.5066 * width);
 }
 
-@fragment fn fs(in: Varyings) -> SceneOut {
+fn shade(in: Varyings) -> SceneOut {
   let lit = sun_shadow(in.pos_side.xyz + in.root_normal, in.root_normal);
   // Share of the pixel that the hair covers, so hairs thinner than a pixel fade out evenly. The limits matter on partly covered pixels,
   // where multisampling evaluates the inputs a little outside the ribbon.
@@ -141,4 +148,21 @@ fn lobe(x: f32, width: f32) -> f32 {
   let coverage = alpha + select(0., .135*shaded*(1.-alpha), STUDIO);
   let tint = select(in.bleed.rgb,vec3f(0.),STUDIO);
   return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - tint) * alpha, coverage), vec4f(0.0, 0.0, 0.0, occlude));
+}
+
+@fragment fn fs(in: Varyings) -> SceneOut {
+  return shade(in);
+}
+
+// The body layer has no depth under a lash that leaves the face, so there it
+// would count as empty wall. Store its own circle of confusion, like
+// fs_layer_lens in groom.wgsl.
+struct LensLash {
+  @location(0) color: vec4f,
+  @location(1) radius: vec4f,
+}
+@fragment fn fs_layer_lens(in: Varyings) -> LensLash {
+  let c = shade(in).color;
+  let r = clamp(frame.optics.z*(1.-frame.optics.y*in.clip.w),-frame.optics.w,frame.optics.w);
+  return LensLash(c,vec4f(r*c.a,0.,0.,c.a));
 }

@@ -204,6 +204,9 @@ async function createRenderer(device) {
     pipeline({ ...scene, file: 'background', depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' } }),
     pipeline({ ...scene, file: 'hair', primitive: { topology: 'triangle-strip' }, targets: [fibre, blended],
       depthStencil: { ...depthStencil, depthWriteEnabled: false } }),
+    // The same without lashes, which the lens blurs with the scalp hair.
+    withGroom && pipeline({ ...scene, file: 'hair', primitive: { topology: 'triangle-strip' }, targets: [fibre, blended],
+      constants: { STUDIO: 1, LASHES: 1 }, depthStencil: { ...depthStencil, depthWriteEnabled: false } }),
     pipeline({ ...screen, file: 'sss', entry: 'fs_h' }),
     pipeline({ ...screen, file: 'sss', entry: 'fs_v' }),
     pipeline({ ...screen, file: 'post', entry: 'fs', targets: [{ format: canvasFormat }] }),
@@ -301,9 +304,9 @@ async function createRenderer(device) {
     mipmapFilter: 'linear', maxAnisotropy: 8 });
   const comparison = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
   const groomReady = cut?.then(([{ createGroom }, packet]) =>
-    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, mobile, frame, recovering,
+    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, mobile, frame, recovering, lashCount: strandCount,
       source:sources.common+sources.lighting+sources.groom+sources.groom_light, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
-  const [[views, [shadowPipeline, background, hair, blurAcross, blurDown, post, ...materials]], groom] =
+  const [[views, [shadowPipeline, background, hair, bareHair, blurAcross, blurDown, post, ...materials]], groom] =
     await Promise.all([surfaces, groomReady]);
   loading?.update('Setting up the renderer…');
   const byBinding = [{ buffer: frame }, anisotropic, comparison, shadowMap];
@@ -354,7 +357,7 @@ async function createRenderer(device) {
     // over a hair would restore the scattered light under the strand.
     if (studio) drawParts(pass, tears);
     groom?.draw(pass);
-    pass.setPipeline(hair);
+    pass.setPipeline(subjectOnly ? bareHair : hair);
     pass.draw(14, strandCount);
     if (!studio) drawParts(pass, tears);
   };
