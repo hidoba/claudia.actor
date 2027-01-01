@@ -2,6 +2,7 @@
 // evaluated only in the final composite. Missing MSAA samples have no depth.
 // Each pass binds only the resources its entry point uses. While
 // preparing the hair, scene/skin hold groom colour and optical radius.
+@group(0) @binding(11) var room_texture: texture_2d<f32>;
 @group(2) @binding(0) var field: texture_2d<f32>;
 @group(2) @binding(1) var<uniform> cut: CutPose;
 @group(2) @binding(1) var soft_body: texture_2d<f32>;
@@ -51,12 +52,23 @@ fn subject(p: vec4f) -> Layer {
 
 // Motion blur samples must also average the matte. Keep depth reads
 // confined to taps whose opacity is ambiguous after the MSAA resolve.
-fn motion_sample(at: vec2i) -> vec4f {
-  let c = textureLoad(scene,at,0);
-  let s = textureLoad(skin,at,0);
+fn motion_sample(at: vec2i, offset: vec2f) -> vec4f {
+  let pixel = clamp(at+vec2i(round(offset)),vec2i(0),vec2i(frame.viewport.xy)-1);
+  var c: vec4f;
+  var s: vec4f;
+  if (webcam_enabled != 0u) {
+    // Fractional taps avoid a one-pixel step when a slow movement
+    // crosses a texel boundary. The hair pass already uses this filter.
+    let uv = (vec2f(at)+.5+offset)*frame.viewport.zw;
+    c = textureSampleLevel(scene,samp,uv,0.);
+    s = textureSampleLevel(skin,samp,uv,0.);
+  } else {
+    c = textureLoad(scene,pixel,0);
+    s = textureLoad(skin,pixel,0);
+  }
   var alpha = 1.;
   if (c.a<1. && s.a<frame.optics.x) {
-    alpha = opacity(c,s.a,read_z(at));
+    alpha = opacity(c,s.a,read_z(pixel));
   }
   return vec4f(c.rgb+s.rgb,alpha);
 }
@@ -67,14 +79,12 @@ fn motion_sample(at: vec2i) -> vec4f {
   let span = length(flow);
   if (span<=.62) { return s; }
   let delta = flow * min(1.,shutter.limit/span);
-  let extent = vec2i(frame.viewport.xy)-1;
   let at = vec2i(p.xy);
   var sum = s.rgba;
-  let pairs = select(2,4,span>5.);
+  let pairs = shutter_pairs(span);
   for(var i=1;i<=pairs;i++) {
-    let tap = vec2i(round(delta*(f32(i)/f32(2*pairs))));
-    sum += motion_sample(clamp(at+tap,vec2i(0),extent))
-         + motion_sample(clamp(at-tap,vec2i(0),extent));
+    let tap = delta*(f32(i)/f32(2*pairs));
+    sum += motion_sample(at,tap) + motion_sample(at,-tap);
   }
   let rgba = mix(s.rgba,sum/f32(1+2*pairs),smoothstep(.62,2.4,span));
   return Layer(rgba,s.guide*(rgba.a/max(.00001,s.rgba.a)));
@@ -145,7 +155,7 @@ fn pack_cut(p: vec4f, c: Layer) -> Pair {
   if (span<=.62) { return pack_cut(p,c); }
   let delta = flow * min(1.,shutter.limit/span);
   var sum = c;
-  let pairs = select(2,4,span>5.);
+  let pairs = shutter_pairs(span);
   for (var i=1;i<=pairs;i++) {
     let tap = delta*(f32(i)/f32(2*pairs));
     let a = strand((p.xy+tap)*frame.viewport.zw);
@@ -276,6 +286,34 @@ struct Defocus {
 }
 
 @group(2) @binding(3) var soft_radius: texture_2d<f32>;
+@group(2) @binding(4) var<uniform> room_camera: array<vec4f,288>;
+@group(2) @binding(5) var body_mips: texture_2d<f32>;
+
+// The plane is stationary. Interpolate the inverse camera projection in
+// continuous time, including on seeks, before looking up the set texture.
+fn room_uv(uv:vec2f) -> vec2f {
+  let phase = clamp(frame.camera.w * 24.,0.,143.);
+  let i = u32(phase)*2u;
+  let j = min(i+2u,286u);
+  let a = mix(room_camera[i],room_camera[j],fract(phase));
+  let b = mix(room_camera[i+1u],room_camera[j+1u],fract(phase));
+  let xy = vec2f(dot(a.xy,uv)+a.z, a.w*uv.x+b.x*uv.y+b.y);
+  return xy/(dot(b.zw,uv)+1.);
+}
+
+// Soften small skin detail in linear light before compositing the hair.
+// Keep the eyes, strong edges, silhouettes and already defocused areas.
+fn webcam_skin(uv:vec2f,body:vec4f,defocus:f32) -> vec4f {
+  let lod = max(0.,log2(max(frame.viewport.x,frame.viewport.y)/1280.));
+  let low = textureSampleLevel(body_mips,samp,uv,lod);
+  let detail = abs(dot(body.rgb-low.rgb,vec3f(.21,.72,.07)));
+  let skin_tone = smoothstep(.015,.13,(low.r-low.b)/max(.04,low.r));
+  let weight = skin_tone * smoothstep(.01,.10,low.g) *
+    mix(.78,.24,smoothstep(.026,.245,detail)) *
+    smoothstep(.91,1.,min(body.a,low.a)) * (1.-.7*defocus);
+  return vec4f(mix(body.rgb,low.rgb*body.a/max(low.a,.001),weight),body.a);
+}
+
 @fragment fn fs_lens(@builtin(position) p: vec4f) -> @location(0) vec4f {
   let uv = p.xy*frame.viewport.zw;
   let at = vec2i(p.xy);
@@ -283,7 +321,8 @@ struct Defocus {
   let info = textureSampleLevel(soft_radius,samp,uv,0.);
   let r = mix(info.xy,radii(g),smoothstep(vec2f(.01),vec2f(.8),g.yw));
   let t = smoothstep(vec2f(.55),vec2f(2.),abs(r));
-  let body = mix(textureLoad(scene,at,0),textureSampleLevel(soft_body,samp,uv,0.),t.x);
+  var body = mix(textureLoad(scene,at,0),textureSampleLevel(soft_body,samp,uv,0.),t.x);
+  if (webcam_enabled != 0u && body.a>.91) { body = webcam_skin(uv,body,t.x); }
   let visible = mix(textureLoad(skin,at,0),textureSampleLevel(soft_hair,samp,uv,0.),t.y);
   // A larger signed radius is farther from the lens. Hair touching the
   // face already passed its depth test. Only move it behind the body
@@ -298,6 +337,23 @@ struct Defocus {
   let overlap = smoothstep(0.,.12,min(body.a,visible.a))*min(t.x,t.y);
   let alpha = mix(layer.a,max(layer.a,1.-info.w),overlap);
   var light = layer.rgb*(alpha/max(.000001,layer.a));
+  if (frame.sh[7].w < -2.5) {
+    let dims = vec2f(textureDimensions(room_texture));
+    let gate = vec2f(640.,360.);
+    var wall = vec3f(0.);
+    if (alpha<1.) {
+      let st = clamp(room_uv(uv)*gate,vec2f(4.),gate-4.);
+      wall = textureSampleLevel(room_texture,samp,st/dims,0.).rgb;
+    }
+    let subject = display_light(p,light/max(.0001,alpha)).rgb;
+    var result = mix(wall,subject,saturate(alpha));
+    let mark = (uv-1.)*gate*10.+vec2f(1280.,224.);
+    if (all(mark>vec2f(.5))) {
+      let ink = textureSampleLevel(room_texture,samp,(vec2f(0.,gate.y)+mark)/dims,0.);
+      result = result*(1.-ink.a)+ink.rgb;
+    }
+    return vec4f(result,1.);
+  }
   if (alpha<1.) {
     let ndc = uv*vec2f(2.,-2.)+vec2f(-1.,1.);
     let rows = transpose(frame.view_proj);

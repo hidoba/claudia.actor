@@ -59,6 +59,7 @@ export function hairBudget(initial = 1) {
 
 import { decodePacket } from './packets.js';
 import { bobDynamics } from './hair-dynamics.js';
+import { densities, filters, readSettings, saveSettings } from './settings.js';
 
 // Eight bytes per control. The last byte holds a material at the root
 // and the motion coordinate at subsequent knots.
@@ -79,7 +80,7 @@ export function curveLod(adaptive) {
 // single long frame from costing a whole level of detail. Never bounce back
 // and forth, and keep an explicit selection across WebGPU device recovery.
 export function startupDensity(requested) {
-  const levels = [30, 50, 75, 100];
+  const levels = densities;
   let manual = levels.includes(requested);
   let percent = manual ? requested : 100;
   let scaleLimit = 1;
@@ -127,7 +128,9 @@ export function startupDensity(requested) {
   };
 }
 
-const strandChoice = startupDensity(Number(new URLSearchParams(globalThis.location?.search).get('strands')));
+// No preset means start at full density with automatic reductions enabled.
+// An explicit 100% selection, like any other manual preset, locks density.
+const strandChoice = startupDensity(readSettings().strands);
 globalThis.document?.addEventListener('visibilitychange', strandChoice.reset);
 
 // Build a small CPU lookup for the opaque ribbons. Store each strand's
@@ -304,7 +307,7 @@ export function curveMasks(target,clip,count) {
   return masks;
 }
 
-export async function createGroom(device, { packet, pipeline, scene, shadowLayout, bind, pose, vertexStream, pairLayout, mobile, frame, source, recovering, lashCount = 0 }) {
+export async function createGroom(device, { packet, pipeline, scene, screenLayout, shadowLayout, faceSize, bind, pose, vertexStream, pairLayout, mobile, frame, source, recovering, lashCount = 0 }) {
   const blob = await decodePacket(packet);
   const [magic, count, wisps, clip] = new Uint32Array(blob, 0, 4);
   const controls = mobile ? compactSamples : fullSamples;
@@ -342,7 +345,9 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     size: orderOffset + (sorting ? 4*solidPool : 0), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
   device.queue.writeBuffer(dynamics,hair.values.byteLength,hair.slots);
   if (masks) device.queue.writeBuffer(dynamics,maskOffset,masks);
+  const scaleFactor = Number(options.get('ssaa'));
   const constants = {
+    RESOLVE_SCALE: [2,3,4].includes(scaleFactor) ? scaleFactor : 1,
     DIRECTIONAL: +directional, PROXY: +proxy, MASK_OFFSET: hair.slots.length,
     SHORT: count, CLIP: clip, SHORT_POINTS: shortPoints, LONG_POINTS: longPoints,
   };
@@ -378,20 +383,24 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   const occluder = targets => pipeline({ ...scene, file:'groom_depth', buffers:[vertexStream],
     targets:targets.map(t=>({...t,writeMask:0})) });
   const strengths = [0, .56, .94];
-  const [native, scaled, focused, shadow, occlude, occludeLens, lashes, composites] = await Promise.all([
+  const [native, scaled, focused, shadow, coverage, occlude, occludeLens, lashes, composites] = await Promise.all([
     cut(full, targets),
     cut(layer, [{format, blend: {color: over, alpha: over}}]),
     cut(lensLayer, lensLayer.targets.map(t => ({...t, blend:{color:over,alpha:over}}))),
     pipeline({ ...shader, ...strips, layouts: [shadowLayout, layout],
       constants: { ...shader.constants, SHADOW: 1 }, depthStencil: scene.depthStencil }),
+    faceSize && pipeline({ ...shader, ...strips, layouts: [shadowLayout, layout], entry:'fs_coverage',
+      constants: { ...shader.constants, SHADOW:1, COVERAGE_SIZE:faceSize },
+      depthStencil: {...scene.depthStencil, depthWriteEnabled:false},
+      targets:[{format:'r8unorm',blend:{color:over,alpha:over}}] }),
     occluder(layer.targets), occluder(lensLayer.targets),
     // Lashes reach past the face, where the body layer has no depth to
     // focus on. With depth of field they join the scalp hair's layer.
-    pipeline({ ...scene, ...strips, file:'hair', entry:'fs_layer_lens', constants:{STUDIO:1,LASHES:2},
+    pipeline({ ...scene, ...strips, file:'hair', entry:'fs_fine', constants:{STUDIO:1,LASHES:2},
       targets: lensLayer.targets.map(t => ({...t, blend:{color:over,alpha:over}})),
       depthStencil: { ...scene.depthStencil, depthWriteEnabled: false } }),
     Promise.all(strengths.map(strength => pipeline({
-      file: 'sss', entry: 'fs_groom', layouts: [...scene.layouts, pairLayout],
+      file: 'sss', entry: 'fs_groom', layouts: [screenLayout, pairLayout],
       constants: { STUDIO: 1, GROOM_FILTER: strength },
       targets: [{ format, blend: { color: over, alpha: over } },
         { format, blend: { color: over, alpha: { ...over, srcFactor: 'zero' } } }] }))),
@@ -402,23 +411,26 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
   section.innerHTML = '<h2>Hair resolution</h2><div class="line"></div><small></small>';
   const buttons = section.querySelector('div'), info = section.querySelector('small');
   const initial = mobile ? .5 : 1;
-  let budget = hairBudget(initial), scale = Math.min(initial, strandChoice.scaleLimit);
+  const settings = readSettings();
+  let budget = settings.hairResolution === 'auto' ? hairBudget(initial) : null;
+  let scale = budget ? Math.min(initial, strandChoice.scaleLimit) : 1;
   for (const label of ['Auto','Native']) {
     const button = document.createElement('button');
     button.textContent = label;
-    button.setAttribute('aria-pressed', label === 'Auto');
+    button.setAttribute('aria-pressed', label.toLowerCase() === settings.hairResolution);
     button.onclick = () => {
       budget = label === 'Auto' ? hairBudget(initial) : null;
       strandChoice.reset();
       scale = budget ? Math.min(initial, strandChoice.scaleLimit) : 1;
       for (const b of buttons.children) b.setAttribute('aria-pressed', b === button);
+      saveSettings({hairResolution:label.toLowerCase()});
     };
     buttons.append(button);
   }
   document.querySelector('#groom')?.remove();
   document.querySelector('#panel').append(section);
 
-  let filter = 1;
+  let filter = filters.indexOf(settings.hairAA);
   const smoothing = document.createElement('section');
   smoothing.id = 'groom-filter';
   smoothing.innerHTML = '<h2>Hair anti-aliasing</h2><div class="line" role="group" aria-label="Hair anti-aliasing"></div>';
@@ -430,6 +442,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     button.onclick = () => {
       filter = level;
       for (const b of choices.children) b.setAttribute('aria-pressed', b === button);
+      saveSettings({hairAA:filters[level]});
     };
     choices.append(button);
   }
@@ -463,7 +476,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
     b.textContent = percent + '%';
     b.value = percent;
     b.type = 'button';
-    b.onclick = () => { strandChoice.select(percent); syncStrands() };
+    b.onclick = () => { strandChoice.select(percent); syncStrands(); saveSettings({strands:percent}); };
     row.append(b);
   }
   strandChoice.reset();
@@ -536,6 +549,7 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
       // A new canvas can reuse the same pixel size as the previous hair layer.
       width = undefined;
     },
+    guideFormat,
     get lensInputs() { return lensInputs; },
     prepare(w,h,plate,head,forLens,uniforms,zoom,hold,skin) {
       if (!hold) {
@@ -579,7 +593,14 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
         Math.ceil((solidCount + fineCount) / (proxy ? 8 : 5)), 1);
       stripsFor(pass, proxy ? (longPoints+1)/2 : longPoints, Math.ceil(wispCount / 5), 1 + count);
     },
-    renderLayer(encoder, sceneBindings, vertices, indices, opaque) {
+    coverage(pass) {
+      pass.setPipeline(coverage);
+      pass.setBindGroup(1,group);
+      stripsFor(pass, shortPoints, solidCount, 1);
+      stripsFor(pass, shortPoints, fineCount, 1 + solidPool);
+      stripsFor(pass, longPoints, wispCount, 1 + count);
+    },
+    renderLayer(encoder, sceneBindings, vertices, indices, opaque, drawFineHair) {
       if (!desc) return;
       const pass = encoder.beginRenderPass(desc);
       pass.setBindGroup(0, sceneBindings);
@@ -589,7 +610,8 @@ export async function createGroom(device, { packet, pipeline, scene, shadowLayou
         pass.setIndexBuffer(indices,'uint32');
         for (const part of opaque) pass.drawIndexed(part.count,1,part.first);
       }
-      if (lensInputs && lashCount) {
+      if (drawFineHair) drawFineHair(pass);
+      else if (lensInputs && lashCount) {
         pass.setPipeline(lashes);
         pass.draw(14, lashCount);
       }

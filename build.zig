@@ -5,6 +5,8 @@ pub fn build(b: *std.Build) void {
     // zig build: a folder ready to serve in zig-out/web. It is staged in the cache, and web/publish.sh replaces the site in one step.
     const hair = b.option(bool, "hair", "Build Claudia with the studio cut and hair clip") orelse false;
     const performance = b.option(bool, "performance", "Include the studio performance and voice") orelse false;
+    // The projected room uses the hair build's lens and motion passes.
+    const room = hair and performance;
     const claudia = (b.option(bool, "claudia", "Build the Claudia portrait") orelse false) or hair or performance;
     const wasm = b.addExecutable(.{ .name = "avatar", .root_module = core(b, claudia, .{
         .cpu_arch = .wasm32,
@@ -20,6 +22,7 @@ pub fn build(b: *std.Build) void {
     }
     const site = b.addWriteFiles();
     _ = site.addCopyFile(wasm.getEmittedBin(), "avatar.wasm");
+    _ = site.addCopyFile(b.path("studio/settings.js"), "settings.js");
     if (claudia) {
         // The studio player has no camera, microphone, speech or chat modules.
         for ([_][]const u8{ "index.html", "avatar.js", "worker.js", "compile.js", "panel.js" }) |file| {
@@ -43,6 +46,12 @@ pub fn build(b: *std.Build) void {
     if (performance) {
         _ = site.addCopyFile(b.path("studio/performance.wav"), "performance.wav");
         _ = site.addCopyFile(b.path("studio/performance.js"), "performance.js");
+        _ = site.addCopyFile(b.path("studio/stream.js"), "stream.js");
+    }
+    if (room) {
+        for ([_][]const u8{ "warning-room.png", "warning-light.bin", "warning.wav", "warning.js", "warning-track.js" }) |file| {
+            _ = site.addCopyFile(b.path(b.fmt("studio/{s}", .{file})), file);
+        }
     }
     if (hair) {
         _ = site.addCopyFile(packet(b, "groom.bin"), "groom.bin");
@@ -69,7 +78,11 @@ pub fn build(b: *std.Build) void {
     publish.addDirectoryArg(site.getDirectory());
     publish.addDirectoryArg(b.graph.path(.install_prefix, if (hair) "claudia-hair" else if (claudia) "claudia" else "web"));
     publish.addArg(if (claudia) "claudia" else "original");
-    if (performance) publish.addArg(if (hair) "data-groom data-performance" else "data-performance") else if (hair) publish.addArg("data-groom");
+    if (room) {
+        publish.addArg("data-groom data-performance data-room");
+    } else if (performance) {
+        publish.addArg("data-performance");
+    } else if (hair) publish.addArg("data-groom");
     publish.has_side_effects = true;
     b.getInstallStep().dependOn(&publish.step);
 
@@ -88,6 +101,10 @@ pub fn build(b: *std.Build) void {
         const playback = b.addSystemCommand(&.{ "node", "studio/check_performance.mjs" });
         playback.addFileArg(wasm.getEmittedBin());
         test_step.dependOn(&playback.step);
+        const webcam = b.addSystemCommand(&.{ "node", "studio/check_webcam.mjs" });
+        test_step.dependOn(&webcam.step);
+        const settings = b.addSystemCommand(&.{ "node", "studio/check_settings.mjs" });
+        test_step.dependOn(&settings.step);
     }
     for (list(b, "core", ".zig")) |name| {
         const tests = b.addTest(.{ .name = name, .root_module = b.createModule(.{

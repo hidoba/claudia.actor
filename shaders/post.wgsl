@@ -77,6 +77,20 @@ fn resolve_light(p: vec4f) -> vec3f {
       let blur = light_at(at+q).rgb + light_at(at-q).rgb +
                  light_at(at+vec2i(r,-r)).rgb + light_at(at+vec2i(-r,r)).rgb;
       light = mix(resolved,blur*.25,.31);
+      if (frame.sh[7].w < -1.5) {
+        // Contact shadow cast by the upper lip on the exposed enamel.
+        // Follow head roll and sample the actual lip silhouette in mm.
+        let axis = (frame.view_proj * vec4f(frame.eye[1].xyz-frame.eye[0].xyz,0.)).xy * frame.viewport.xy;
+        let up = -normalize(axis.yx)*scale*frame.viewport.zw;
+        let uv = p.xy*frame.viewport.zw;
+        var shade = 0.;
+        for (var i=0; i<10; i++) {
+          let t = (f32(i)+.5)*.1;
+          let depth = textureSampleLevel(skin,samp,uv+up*(1.9*t),0.).a;
+          shade += (.16-.12*t)*smoothstep(0.,frame.optics.x,depth);
+        }
+        light *= 1.-shade*vec3f(.54,.65,.69);
+      }
     }
     var coverage = 0.;
     for (var i = 0u; i < 2u; i++) {

@@ -1,7 +1,11 @@
 // Check the full take using the same shared buffers as the WebGPU renderer.
 import assert from 'node:assert/strict';
 import { idleSampler } from './idle.js';
+import { sample as warning, duration as warningDuration, fps as warningRate } from './warning.js';
+import { roomProjection, warningTrack } from './warning-track.js';
+import { gunzipSync } from 'node:zlib';
 import { autofocus, focusTarget, lensPyramid, optics } from './lens.js';
+import { webcamSize } from './stream.js';
 import { readFile } from 'node:fs/promises';
 
 const { instance } = await WebAssembly.instantiate(await readFile(process.argv[2]));
@@ -440,6 +444,17 @@ assert.deepEqual(lensPyramid(1919,1079,26.975),{w:959,h:539,levels:4});
 assert.deepEqual(lensPyramid(320,160,4),{w:160,h:80,levels:2});
 assert.deepEqual(lensPyramid(1,1,.025),{w:1,h:1,levels:1});
 
+assert.deepEqual(lensPyramid(3240,5760,96),{w:1620,h:2880,levels:5});
+// VP8 uses even coded dimensions. Fit both portrait and landscape gates
+// without forcing the welcome camera into the room's 16:9 crop.
+assert.deepEqual(webcamSize(1920,1080),{width:1280,height:720});
+assert.deepEqual(webcamSize(540,960),{width:720,height:1280});
+for (const [w,h] of [[393,852],[1280,840],[720,960],[1708,960],[991,991]]) {
+  const {width,height} = webcamSize(w,h);
+  assert.ok(width%2===0 && height%2===0 && width<=1280 && height<=1280);
+  assert.ok(Math.abs(width/height-w/h)<.005);
+}
+
 // Resolve the iris in the posed camera, including both profile directions.
 function lensPose(index, yaw) {
   input[2] = yaw;
@@ -486,3 +501,150 @@ const outline = [13520,13510,13509,11193,11185,11158].map(v => {
   return (frame[0]*x + frame[4]*y + frame[8]*z + frame[12])/axial(x,y,z);
 });
 assert.ok(outline.every((x,i) => !i || x > outline[i-1]), 'continuous smiling cheek contour');
+
+const track = buffer(10);
+const lidGaps = () => [headLocal(2655,4)-headLocal(3238,4), headLocal(17824,4)-headLocal(17677,4)];
+const lightPose = () => [...frame.slice(16,32), ...frame.slice(36,40)];
+const roomRGB = () => frame.slice(64,100).filter((_,i)=>i%4!==3);
+input.set([720,960,0,0,1]);
+avatar_update(0);
+const studioLamp = lightPose(), studioRoom = roomRGB();
+
+// The dialogue starts seated and still. Claudia leans into the camera
+// between the two lines, raising her shoulders and holding her breath.
+const lightTrack = await readFile(new URL('./warning-light.bin',import.meta.url));
+assert.equal(lightTrack.subarray(0,4).toString('ascii'),'CL4\0');
+const surfaceKeys = gunzipSync(lightTrack.subarray(4));
+const lightStride = 2048*35*4;
+assert.equal(surfaceKeys.length,(warningDuration*12+1)*lightStride,'12 Hz light keys plus end support');
+assert.ok(mesh.length/6 <= lightStride/4,'one address per model vertex');
+// A rapid change in an individual key can make highlights pulse even
+// when the projected skull is completely steady. Test the stored stops
+// and specular response at the bridge, tip, brow, lip, chin and collar.
+let specPeak = 0;
+for (const vertex of [12953,12411,23736,5120,12269,15816,12107,4580,25551,25084,57568,64590]) {
+  for (let j=lightStride+4*vertex;j<surfaceKeys.length-lightStride;j+=lightStride) {
+    for(let k=j;k<j+4;k++) {
+      const curve = surfaceKeys[k-lightStride]-2*surfaceKeys[k]+surfaceKeys[k+lightStride];
+      assert.ok(Math.abs(curve)<=7,'exposure spike on vertex '+vertex);
+    }
+  }
+}
+for(let j=3;j<surfaceKeys.length;j+=4) specPeak=Math.max(specPeak,surfaceKeys[j]);
+assert.ok(specPeak>32 && specPeak<255,'surface highlights retain headroom');
+assert.equal(warningRate,24);
+assert.equal(warningDuration,6);
+input.set([640,360,0,0,1]);
+input[9] = 3;
+// Even during a seek, the filter footprint must fit inside the single
+// still. The divider stays positive across the whole viewport, so corner
+// bounds also hold through linear interpolation of consecutive matrices.
+assert.equal(roomProjection.length,warningDuration*warningRate*8);
+const roomImage = await readFile(new URL('./warning-room.png',import.meta.url));
+assert.deepEqual([roomImage.readUInt32BE(16),roomImage.readUInt32BE(20)],[640,360]);
+for (let k=0;k<roomProjection.length;k+=8) {
+  const [a,b,c,d,e,f,g,h] = roomProjection.subarray(k,k+8);
+  for (const x of [0,1]) for (const y of [0,1]) {
+    const z = g*x+h*y+1;
+    const u = (a*x+b*y+c)*640/z, v = (d*x+e*y+f)*360/z;
+    assert.ok(z>0 && u>=4 && u<=636 && v>=4 && v<=356,'room overscan at pose '+k/8);
+  }
+}
+// Track the visible shoulder line after projection, including the
+// camera roll that used to make the two sides bob in opposite directions.
+const shoulderY = vertex => {
+  const clip = row => [0,1,2].reduce((s,j)=>s+mesh[6*vertex+j]*frame[4*j+row],frame[12+row]);
+  return 180*(1-clip(1)/clip(3));
+};
+const dialogue = [];
+for (let n=0; n<warningDuration*warningRate; n++) {
+  const focus = warning(n/warningRate,input,track,guide);
+  if (n < 22) assert.equal(guide[39],0,'no jaw drop before the first syllable');
+  for (const [lo,hi] of [[0,83],[122,129],[131,136]]) {
+    for(let k=lo;k<hi;k++) assert.equal(guide[k],Math.fround(warningTrack[n][9+k]),'keep face channel '+k+' at '+n);
+  }
+  avatar_update(1/warningRate);
+  assert.ok(frame.every(Number.isFinite) && guide.every(Number.isFinite) &&
+    Number.isFinite(focus) && focus > 0,'finite dialogue pose and focus at '+n);
+  dialogue.push({focus, distance:track[3], head:Array.from(skull.slice(0,12)), gap:headLocal(18638,4)-headLocal(8442,4),
+    lids:Math.max(...lidGaps()), blink:frame[75], shoulder:mesh[top+1],
+    left:shoulderY(25551), right:shoulderY(25084)});
+}
+assert.ok(dialogue[0].gap < .3 && dialogue[25].gap > 10 && dialogue[41].gap < .3,
+  'closed resting mouth and first consonant release');
+assert.ok(dialogue[24].lids > 2 && dialogue[25].lids < .5 && dialogue[26].blink > .9 &&
+  dialogue[34].lids > 6, 'blink on the first line');
+assert.ok(dialogue[0].distance - dialogue[72].distance > 120 &&
+  Math.abs(dialogue[0].shoulder - dialogue[72].shoulder) > 2, 'lean and shoulder movement');
+const closing = dialogue.slice(88);
+const midline = closing.map(p => (p.left+p.right)*.5);
+const incline = closing.map(p => p.left-p.right);
+assert.ok(range(midline)>11 && range(midline)<20, 'keep the closing lean restrained');
+assert.ok(midline[26]>midline.at(-1)+6, 'shoulders ease back after the lean');
+assert.ok(incline.slice(1).every((s,i)=>Math.abs(s-incline[i])<.8), 'steady shoulder line through the last phrase');
+assert.ok(dialogue[61].focus - dialogue[61].distance > 8, 'focus trails the lean');
+assert.ok(dialogue[105].gap > 10 && dialogue[114].gap > 9 &&
+  dialogue[141].gap > 1 && dialogue[141].gap < 6, 'second phrase and release');
+// Bound the second difference of the skull orientation, independent of
+// the moving camera. Measure over the whole six seconds, including turns.
+let curvature = 0;
+for (let i=1;i<dialogue.length-1;i++) {
+  const {head} = dialogue[i];
+  curvature += Math.hypot(...head.map((value,k) =>
+    dialogue[i-1].head[k]-2*value+dialogue[i+1].head[k]));
+}
+assert.ok(curvature/(dialogue.length-2)<.0055,'stable Warning head motion');
+assert.ok(dialogue[92].gap>10 && dialogue[95].gap<.65 &&
+          dialogue[102].gap<.9 && dialogue[104].gap>10,
+          'preserve short closures between syllables');
+// The sequence carries the seated pose. Switching the same tracked
+// joints to the other handheld rig must leave both shoulders in place.
+for (const n of [0,63,105,143]) {
+  warning(n/warningRate,input,track,guide);
+  avatar_update(0);
+  const shoulders = mesh.slice(24414*6,26050*6);
+  guide[85] = 2;
+  avatar_update(0);
+  assert.deepEqual(mesh.subarray(24414*6,26050*6),shoulders,'shared shoulder rig at frame '+n);
+}
+// Inspect quarter frames as well as output samples. A single reversal
+// in the skull, zoom or aim can hide inside a low clip-wide average.
+// Project rigid facial landmarks so blinks and speech have no effect.
+const points = [[0,0,0],[55,30,-35],[-55,30,-35],[0,-100,0],[0,-30,-70]];
+function screenLandmarks() {
+  return points.flatMap(([x,y,z]) => {
+    const world = [0,1,2].map(j=>skull[j]*x+skull[j+4]*y+skull[j+8]*z+skull[j+12]);
+    const clip = k => world.reduce((s,v,j)=>s+frame[4*j+k]*v,frame[12+k]);
+    return [320*clip(0)/clip(3),180*clip(1)/clip(3)];
+  });
+}
+let prev, prev2;
+const steps = 4;
+for(let i=0;i<=(dialogue.length-1)*steps;i++) {
+  warning(i/(steps*warningRate),input,track,guide);
+  avatar_update(1/(steps*warningRate));
+  const pose = [...skull.slice(12,15),...screenLandmarks()];
+  if (prev2) {
+    // At 640 x 360, in mm/frame² and pixels/frame² respectively.
+    const end = i>115*steps;
+    for(let j=0;j<pose.length;j++) {
+      const accel = steps**2*Math.abs(pose[j]-2*prev[j]+prev2[j]);
+      const limit = j<3 ? (end ? .25 : .95) : (end ? .4 : 1.1);
+      assert.ok(accel<limit,'head motion spike at '+(i-1)/steps+' on axis '+j+' got '+accel);
+    }
+  }
+  prev2=prev;
+  prev=pose;
+}
+const warningPose = guide.slice(), warningCamera = track.slice();
+warning(0,input,track,guide);
+assert.equal(warning(warningDuration,input,track,guide),dialogue[143].focus);
+assert.deepEqual(guide,warningPose,'hold last dialogue pose after a seek');
+assert.deepEqual(track,warningCamera,'hold last dialogue camera after a seek');
+track[3] = 0;
+input.set([720,960,0,0,1]);
+avatar_update(0);
+assert.deepEqual(frame.slice(0,16),camera,'restore the studio projection after Warning');
+assert.deepEqual(lightPose(),studioLamp,'restore the studio lamp after Warning');
+assert.deepEqual(roomRGB(),studioRoom,'restore the studio room light after Warning');
+console.log('Warning timing, blink, dialogue, lean, focus, seek and exit passed');

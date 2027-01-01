@@ -22,7 +22,7 @@ const jobs = {
     const device = await adapter.requestDevice();
     const pipeline = await compile(device, description);
     const { layouts, buffers = [], targets = [], depthStencil, multisample } = description;
-    const buffer = device.createBuffer({ size: 4096, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX });
+    const buffer = device.createBuffer({ size: 16384, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX });
     const view = (format, sampleCount) => device.createTexture({ size: [1, 1], format, sampleCount,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }).createView();
     const resource = ({ buffer: isBuffer, sampler, texture }) => isBuffer ? { buffer }

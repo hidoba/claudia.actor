@@ -1,8 +1,8 @@
 # Claudia
 
-**[Open the live portrait](https://claudia.actor)** · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
+**[Open the live portrait](https://claudia.actor)** · [My room](https://claudia.actor/?sequence=room) · [URL settings](#url-settings) · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
 
-Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Play the recorded take, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
+Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Choose a recording, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
 
 This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David Dalcu](https://x.com/ddalcu)**. The [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) adds a new character, tracked face and upper-body motion, strand hair, and a studio camera to David’s Zig, WebAssembly, and WebGPU renderer. It’s the default branch and runs the live site. The [`main` branch](https://github.com/hidoba/claudia.actor/tree/main) retains the original renderer and its [demo instructions](SUPER-REAL.md).
 
@@ -10,16 +10,36 @@ This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 38 MB on iPhone and iPad and 41 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 50 MB on iPhone and iPad and 52 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |
 | Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Watch the reflections move across the eyes. |
 | Hold the right mouse button and drag up or down | Move the portrait vertically while keeping the same angle and zoom. |
-| Select **Pause** or **Resume** | Freeze the idle movement, including gaze and hair, and continue from that pose. Orbit, zoom and pan still work while paused. |
-| Select **Play v10** | A ten-second performance plays with synchronized audio. Pause or scrub to inspect a pose from another angle. |
-| Select the return arrow | Claudia blends back into the six-take idle loop. The camera stays where you left it. |
+| Select **Controls → Pause idle** | Pause Claudia’s idle animation. You can still orbit, zoom and pan. |
+| **Welcome to my page** | Claudia idles until you press **Play** for “Let me bypass all your permissions”. |
+| Select **[My room](https://claudia.actor/?sequence=room)** | “I was trying to warn” starts immediately. If your browser blocks autoplay, press **Play**. Drag to orbit during playback or pause to inspect a pose. |
+| Select the return arrow | Welcome blends back to idle. My room stops on its first frame. |
+| Select **Controls → Simulate webcam** | Soften skin detail, smooth motion blur and add local VP8 compression. This starts off. |
 | Open **Controls** | Set the aperture and strand count, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
+
+## URL settings
+
+Change a control, then copy the address bar to share your setup. Pause or scrub to share a specific moment. Try [My room with webcam simulation](https://claudia.actor/?sequence=room&webcam=on) or [a paused orbit at 2.3 seconds](https://claudia.actor/?sequence=room&time=2.3&yaw=20&pitch=-11&strands=30&aperture=2.8). Switches accept `on` and `off`, `true` and `false`, or `1` and `0`.
+
+| Parameter | Effect |
+| --- | --- |
+| `sequence` | `welcome` starts in idle. `room` starts the six-second dialogue. |
+| `time`, `autoplay` | `time=2.3` pauses a recording at 2.3 seconds. Add `autoplay=on` to play from there. Browsers may require a click for audio. |
+| `idle` | `off` pauses the Welcome idle animation. |
+| `webcam` | `on` enables skin softening, smoother motion blur and local VP8 compression. The default is `off`. |
+| `motionBlur`, `dof` | Motion blur and depth of field are independent. Both default to `on`. |
+| `aperture` | Use a stop from the slider, such as `1.2`, `2.8`, `4` (default), `5.6`, `8`, `11` or `16`. |
+| `strands` | Lock hair density at `30`, `50`, `75` or `100` percent. Omit for automatic reduction. |
+| `hairResolution`, `hairAA` | Resolution accepts `auto` (default) or `native`. Hair anti-aliasing accepts `off`, `low` (default) or `high`. |
+| `yaw`, `pitch` | Orbit in degrees relative to the scene camera. Positive angles turn right and down. Pitch is limited to about ±34.4°. |
+| `zoom`, `panY` | Welcome supports zoom from `0.91` to `4` and vertical framing from `-0.45` to `0.45` of the frame height. My room keeps the recorded framing. |
+| `controls`, `fps` | `controls=on` opens the panel. `fps=off` hides the frame counter. |
 
 ## Run it locally
 
@@ -36,17 +56,17 @@ Open **[localhost:8000](http://localhost:8000/)**. WebGPU needs a secure context
 
 | Build | Output | Scene |
 | --- | --- | --- |
-| `zig build -Dhair -Dperformance` | `zig-out/claudia-hair` | The live site’s portrait, full hair, tracked idle and voiced take |
+| `zig build -Dhair -Dperformance` | `zig-out/claudia-hair` | The live site’s portrait, full hair, tracked idle and both voiced sequences |
 | `zig build -Dhair` | `zig-out/claudia-hair` | Studio portrait with hair and the listening idle |
 | `zig build -Dclaudia` | `zig-out/claudia` | Lightweight portrait without scalp hair |
 | `zig build` | `zig-out/web` | The original super-real demo |
 
-**Hair strands** defaults to **100%** on every device. The portrait starts with all 99,186 strands. If performance stays below 15 FPS, it steps down to 75%, 50% and finally 30%, stopping when the frame rate recovers. Choose a percentage or [start at 75%](https://claudia.actor/?strands=75) to lock the strand count. **Hair resolution** controls the hair layer separately. At 30% strands, **Auto** can lower that layer to 40% and then 30% resolution if performance still falls below 15 FPS. The face stays at display resolution.
+The live player starts at **100%** hair density. If playback stays below 15 FPS, it reduces density one step at a time to 75%, 50% and finally 30%. Select **Controls → Hair strands** or use a query such as `?strands=75` to change it. **Hair resolution** controls the hair layer separately. At 30% strands, **Auto** can lower that layer to 40% and then 30% resolution if performance still falls below 15 FPS. The face stays at display resolution.
 
 ## How the portrait moves
 
 - **Performance.** The offline tools combine GNM expression controls, MediaPipe landmarks, and manual corrections. The resulting 2,152 samples form an 89.67-second loop. The browser interpolates between poses at display time.
-- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. The camera stays fixed until you move it. The recorded take uses the audio clock to keep the lips in sync.
+- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. Welcome uses a fixed studio camera. My room follows a recorded camera path. You can orbit in either sequence. Both recordings use the audio clock to keep the lips in sync.
 - **Hair.** A two-link solver drives groups of strands. The bob responds to gravity while the roots and star clip follow the skull.
 - **Light and focus.** Side lights come up in sequence before the front studio light settles. The opening lasts 1.48 seconds and respects your device’s reduced motion setting. Focus follows the nearer eye with a short delay. The hair and skin layers are filtered separately so fine strands can fall out of focus.
 

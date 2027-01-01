@@ -16,7 +16,7 @@ function sampleLoop({count,duration,offset,width,index}, samples, time, guide) {
 
 export function idleSampler(bytes) {
   const size = new DataView(bytes).getUint32(0,true);
-  const {version,clips,glances} = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,4,size-4)));
+  const {version,clips,glances,regions} = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,4,size-4)));
   const samples = new Float32Array(bytes,size);
   const tracked = version===6 || version===5 || version===4 || version===3;
   const width = version===6 ? 136 : version===5 ? 132 : version===4 ? 131 : tracked ? 129 : 85;
@@ -25,7 +25,7 @@ export function idleSampler(bytes) {
     throw Error('Invalid idle curves');
 
   let turn = 0, previous, next = .8, until = 0, cursorX = 0, cursorY = 0;
-  return (time,guide,input,free = true) => {
+  const sample = (time,guide,input,free = true) => {
     if (guide.length < width) throw Error("Idle guide is too small");
     guide.fill(0);
     for (const clip of clips) sampleLoop(clip,samples,time,guide);
@@ -53,4 +53,13 @@ export function idleSampler(bytes) {
     guide[12] += cursorY;
     guide[0]=1;
   };
+  // Sample a trimmed expression by original frame, without advancing
+  // the live idle clock or the pointer response.
+  sample.source = (id,frame,guide) => {
+    const region = regions?.find(r => r.source===id);
+    if (!region) throw Error('Missing expression take '+id);
+    const k = region.offset+Math.max(0,Math.min(region.count-1,frame-region.start));
+    sampleLoop(clips[0],samples,k*clips[0].duration/clips[0].count,guide);
+  };
+  return sample;
 }

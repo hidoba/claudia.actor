@@ -61,6 +61,8 @@ core/mesh.zig (head) and core/clothes.zig build the geometry as a list of `types
 
 In the Claudia build, kind 8 holds the groom transform and kind 9 holds the read-only facial hair anchors (144 bytes each). After setting up the WebGPU compute pass, call `avatar_gpu_fibres(1)` to skip CPU updates of kind 5. Calling `avatar_gpu_fibres(0)` repopulates it for the current pose and restores CPU updates. In the performance build, use `avatar_reframe()` while paused to update the camera and depth bounds without changing the pose or advancing the clocks.
 
+In the performance build, kind 10 holds five writable floats for the macro camera. The first three give the target in skull coordinates (mm), followed by the working distance (mm) and camera roll (radians). A positive distance selects tracking during studio idle. The orbit pan is ignored, yaw and pitch become absolute, and zoom still scales the studio lens. The idle guide supplies gaze angles in head space so the camera can move independently of the eyes. Set distance to zero to restore the orbit and ordinary idle gaze.
+
 ## Rendering
 Vertex slot 0: types.Vertex (location 0 pos, 1 normal). Slot 1: types.Static (location 2 uv, 3 = (ao, aux)). aux on skin = thickness in mm.
 Vertices arrive already deformed in world space. Shaders are `common.wgsl` + one file. Entry points are `vs` and `fs` unless noted.

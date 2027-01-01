@@ -53,5 +53,26 @@ struct Oral {
   let direct = frame.sun_color.rgb*lamp.gain*(key*wrap+.052*crown*aperture*(1.-key));
   let glint = frame.sun_color.rgb*lamp.gain*key*ggx(n,v,l,.40,vec3f(.018));
   // Mouth coverage in the otherwise unused non-skin alpha channel.
-  return SceneOut(vec4f((direct+fill)*color+glint,3.),vec4f(0.));
+  var light = (direct+fill)*color+glint;
+  if (frame.sh[7].w < -1.5) {
+    // The soft return enters through the lip gap. The upper incisors
+    // catch it first and the back of the mouth stays in shadow.
+    let open = smoothstep(.40,4.35,frame.params.w);
+    let toward = saturate(dot(n,v));
+    let front = 1.-smoothstep(122.,414.,abs(p.x-996.));
+    let enamel = front*crown*(1.-select(.77,.15,frame.sh[7].w < -2.5)*lower);
+    // Shade the top of each crown under the upper lip. Light
+    // spreads farther over the enamel as the jaw drops.
+    let transmission = mix(.36,1.,smoothstep(235.-51.*open,290.,p.y));
+    let scatter = (.31+.72*open)*(.27+.73*toward*toward)*transmission;
+    light *= mix(vec3f(.26,.095,.105),vec3f(.39+.46*open),enamel);
+    light += vec3f(.021,.002,.003) + color*vec3f(.95,1.,1.06)*scatter*enamel;
+    let pane = normalize(vec3f(-.38,.13,1.));
+    let wet = ggx(n,v,pane,.29,vec3f(.022));
+    light += min(wet,vec3f(.27))*(.44*enamel*transmission*open);
+  }
+  if (frame.sh[7].w < -2.5) {
+    light *= mix(vec3f(.49,.41,.42),vec3f(.66,.62,.60),crown);
+  }
+  return SceneOut(vec4f(light,3.),vec4f(0.));
 }

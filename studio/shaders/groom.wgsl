@@ -23,6 +23,7 @@ override DIRECTIONAL: bool;
 override PROXY: bool;
 override MASK_OFFSET: u32;
 override SHADOW: bool = false;
+override COVERAGE_SIZE: f32 = 0.;
 override FINE: bool = false;
 
 struct StrandOut {
@@ -56,6 +57,7 @@ fn cuticle(mm: f32) -> f32 {
 }
 
 override REUSE: bool = false;
+override RESOLVE_SCALE: f32 = 1.;
 struct LightSample { r: f32, g: f32, b: f32, flecks: f32 }
 @group(1) @binding(3) var<storage, read> lighting: array<LightSample>;
 
@@ -66,7 +68,7 @@ struct LightSample { r: f32, g: f32, b: f32, flecks: f32 }
   }
   var k = v / 2u;
   if (i != 0u) {
-    if (SHADOW && PROXY) {
+    if (SHADOW && PROXY && COVERAGE_SIZE==0.) {
       k *= 2u;
     } else if (!SHADOW && i <= SHORT && pose.filterParams.y < 0.) {
       let block = min(12u,k/3u);
@@ -144,10 +146,19 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   }
   let side = select(-1., 1., (v & 1u) == 1u);
   let width = select(abs(pose.filterParams.y), 1., i > SHORT);
-  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * width * select(1.,select(4.,6.4,PROXY && i<=SHORT),SHADOW);
+  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * width * select(1.,select(4.,6.4,PROXY && i<=SHORT),SHADOW && COVERAGE_SIZE==0.);
   let across = cross(t, select(eye, l, SHADOW));
   let acrossUnit = across * inverseSqrt(max(1.e-6, dot(across, across))) * side;
   if (SHADOW) {
+    if (COVERAGE_SIZE>0.) {
+      // Project a true-width strand with one extra texel at either edge.
+      // Integrating its footprint in the fragment keeps very thin tips
+      // from switching on and off as they cross shadow texel centres.
+      let scale = max(.001,length(face_clip(pos+acrossUnit).xy-face_clip(pos).xy)*.5*COVERAGE_SIZE);
+      let r = radius*scale;
+      let clip = face_clip(pos + (radius+1./scale)*acrossUnit);
+      return StrandOut(clip,vec3f(0.),vec3f(0.),vec4f(side*(r+1.),r,0.,0.),vec2f(0.));
+    }
     return StrandOut(frame.sun_view_proj * vec4f(pos + radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec4f(0.), vec2f(0.));
   }
   let pixels = frame.params.y * pose.params.w;
@@ -176,10 +187,15 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let copper = kind == 1u;
   let h = normalize(eye + l * .992);
   let s = dot(t, h) + (seed - .5) * select(.169,.138,copper);
-  let primary = (s + select(.055, .114, copper)) * select(1.44/.121, 11., copper);
+  // Filter highlights by the strand radius at the final output size.
+  // Broadening the lobe slightly also reduces flashes as a fine strand
+  // turns through the light between exposures. Preserve the lobe integral.
+  let subpixel = 1. - smoothstep(.18, .64, r/RESOLVE_SCALE);
+  let spread = select(1.,1.+.22*subpixel,RESOLVE_SCALE>1.);
+  let primary = (s + select(.055, .114, copper)) * select(1.44/.121, 11., copper)/spread;
   let secondary = (s - .104) * 7.5;
   let seed2 = seed * seed;
-  let glint = exp(-primary * primary) * select(mix(.175, .48, seed2 * seed2), .145 + seed2 * 1.62, copper);
+  let glint = exp(-primary * primary) * select(mix(.175, .48, seed2 * seed2), .145 + seed2 * 1.62, copper)/spread;
   // The broad reflection in the fill remains visible on the back of the cut.
   let ambientLobe = 9. * (dot(t, eye) + .24 + (seed - .5) * .11);
   let fill = exp(-ambientLobe * ambientLobe) * (.11 + .44 * seed);
@@ -197,14 +213,17 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   // magnitude. The light here carries their mean (1/5). Fade the rest out
   // before rasterizing, keeping strand-to-strand variation and both moving
   // specular lobes.
-  let subpixel = 1. - smoothstep(.18, .64, r);
   // Hairs weave over each other. If a dim one crosses a bright one, the
   // bright one breaks into a row of dashes, so keep neighbours comparable.
   let body = (.44 + 2.05 * seed2) * strand;
   let highlight = select(body * (.45 + 3.1*.2), .19 + 3.7*.2, copper);
   // Interactive and playback use a different transfer curve without
   // the portrait film toe. Keep the same black point on those views.
-  let toe = select(vec3f(.012,.015,.010),vec3f(0.),copper || frame.sh[7].w > .5);
+  // Lower the diffuse floor on the dark bob under the desk lamp. Leave
+  // copper pigment, the clip and the moving specular lobes independent.
+  let deskBlack = !copper && frame.sh[7].w < -2.5;
+  let floorColor = select(vec3f(.012,.015,.010),vec3f(.0033,.0034,.0032),deskBlack);
+  let toe = select(floorColor,vec3f(0.),copper || frame.sh[7].w > .5);
   // Approximate surface reflection, transmitted light and tinted internal
   // reflection in the existing vertex pass. Use the exposed solid angle
   // for indirect attenuation and keep the cast shadow map for the key.
@@ -232,7 +251,7 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let energy = 1.+.14*amount;
   // Copper carries bright pigment as well as specular light. Applying the
   // black hair's shoulder to both made that lock look dull in direct light.
-  let shoulder = select(2.75,.57,copper);
+  let shoulder = select(select(2.75,3.8,deskBlack),.57,copper);
   let rolloff = energy/(1.+amount*max(0.,col.g-.045)*shoulder);
   let stable = col * rolloff;
   let flecks = gloss*key.gain*glint*fresnel*exposure * select(body*3.1,-3.7,copper)
@@ -240,8 +259,28 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   return StrandOut(vertex,stable,uvz,vec4f(edge,along,flecks*rolloff),flow);
 }
 
+// Accumulate optical coverage in front of the nearest solid surface.
+// The overlap of [-r,r] with a two-texel box has constant integrated
+// area for any sub-texel shift. The blend multiplies transmittances.
+@fragment fn fs_coverage(in: StrandOut) -> @location(0) vec4f {
+  let a = .84*saturate(min(in.edge.y, .5*(in.edge.y+1.-abs(in.edge.x))));
+  return vec4f(a);
+}
+
 fn shade_strand(in: StrandOut) -> vec4f {
-  let lit = textureSampleCompareLevel(shadow_map, shadow_samp, in.shadowUV.xy, in.shadowUV.z);
+  let uv = in.shadowUV.xy;
+  let z = in.shadowUV.z;
+  var lit = textureSampleCompareLevel(shadow_map, shadow_samp, uv, z);
+  // The shadow map stays at a fixed size even for supersampled movies.
+  // Integrate neighbouring visibility so its sparse strands don't sparkle.
+  if (RESOLVE_SCALE>1. || frame.sh[7].w < -2.5) {
+    let d = vec2f(.95,.48)/vec2f(textureDimensions(shadow_map));
+    let e = vec2f(-d.y,d.x);
+    lit = .2*(lit + textureSampleCompareLevel(shadow_map,shadow_samp,uv+d,z)
+                  + textureSampleCompareLevel(shadow_map,shadow_samp,uv-d,z)
+                  + textureSampleCompareLevel(shadow_map,shadow_samp,uv+e,z)
+                  + textureSampleCompareLevel(shadow_map,shadow_samp,uv-e,z));
+  }
   let a = select(1., saturate(min(in.edge.y * 2., in.edge.y + .5 - abs(in.edge.x))), FINE);
   let sheen = select(BLACK_SHEEN, COPPER_SHEEN, in.edge.w < 0.) * abs(in.edge.w);
   // A hair is round. Wide enough on screen, it darkens towards its sides.

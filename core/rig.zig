@@ -29,6 +29,9 @@ pub const Rig = struct {
     time: f64 = 0,
     prng: Random.DefaultPrng = .init(65),
     idle: bool = false,
+    /// The macro shot supplies its own fixation in head space. A moving
+    /// camera can cross the line of sight without dragging the eyes along.
+    directed_gaze: bool = false,
     // The recorded stage already includes the relaxed shoulder offset.
     shoulders: Vec = relaxed,
     blink: Blink = .{},
@@ -99,7 +102,15 @@ pub const Rig = struct {
         var pose = Pose{ .head = head, .body = chest.after(body) };
         const ahead = head.rotate(direction(guide.look));
         const tracked = types.studio and self.idle and guide.idle_detail[2] > 0.5;
-        const at = if (tracked) trackedFixation(lens, guide) else if (self.idle) idleFixation(head, lens, guide.look) else @as(Angles, @splat(alone)) * self.eyes.at + @as(Angles, @splat(whole)) * Angles{ std.math.atan2(ahead[0], ahead[2]), std.math.asin(std.math.clamp(ahead[1], -1, 1)) };
+        const handheld = tracked and self.directed_gaze and guide.idle_detail[2] > 1.5;
+        const at = if (tracked and self.directed_gaze)
+            guide.look
+        else if (tracked)
+            trackedFixation(lens, guide)
+        else if (self.idle)
+            idleFixation(head, lens, guide.look)
+        else
+            @as(Angles, @splat(alone)) * self.eyes.at + @as(Angles, @splat(whole)) * Angles{ std.math.atan2(ahead[0], ahead[2]), std.math.asin(std.math.clamp(ahead[1], -1, 1)) };
         var shut = self.blink.shut();
         for (&shut, guide.shut) |*s, guide_shut| s.* = mix(s.*, std.math.clamp(guide_shut, 0, 1), whole);
         const seen = head.unrotate(direction(at));
@@ -135,7 +146,10 @@ pub const Rig = struct {
             const blink = &pose.weights[@backingInt(channel[0])];
             const squint = &pose.weights[@backingInt(channel[1])];
             const brow = &pose.weights[@backingInt(channel[2])];
-            brow.* = @min(highest_brow, brow.*);
+            if (handheld and guide.idle_detail[2] > 2.5) {
+                // In the dialogue the inner brows arch independently of the tails.
+                brow.* = std.math.clamp(guide.weights[@backingInt(channel[2])], 0, 1.65);
+            } else brow.* = @min(if (handheld) @as(f32, 0.8) else highest_brow, brow.*);
             if (types.studio) {
                 // Native gaze shapes below already carry the lids. Adding
                 // the generic blink approximation here moves them twice.
@@ -158,7 +172,10 @@ pub const Rig = struct {
         for ([_]Channel{ .brow_lowerer_l, .brow_lowerer_r }) |c| pose.weights[@backingInt(c)] += 0.08 * shut[0];
 
         // Eyes roll down a little under closing lids.
-        self.aim(&pose, at + @as(Angles, .{ 0, -0.03 * shut[0] }), distance);
+        // In the close handheld shot she looks past the phone. Do not
+        // pull both pupils inward as the lens approaches the nose.
+        const fixation = if (handheld and guide.idle_detail[2] > 2.5) 990 else if (handheld) 480 else distance;
+        self.aim(&pose, at + @as(Angles, .{ 0, -0.03 * shut[0] }), fixation);
         self.pupil = rest_pupil + (if (types.studio and self.idle) guide.idle_detail[1] else 0.07 * wander(1.3 * t, 9));
         return pose;
     }
