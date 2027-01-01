@@ -2,7 +2,7 @@
 
 **[Open the live portrait](https://claudia.actor)** · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
 
-Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Play the recorded take, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
+Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Choose a recording, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
 
 This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David Dalcu](https://x.com/ddalcu)**. The [`claudia` branch](https://github.com/hidoba/claudia.actor/tree/claudia) adds a new character, tracked face and upper-body motion, strand hair, and a studio camera to David’s Zig, WebAssembly, and WebGPU renderer. It’s the default branch and runs the live site. The [`main` branch](https://github.com/hidoba/claudia.actor/tree/main) retains the original renderer and its [demo instructions](SUPER-REAL.md).
 
@@ -10,7 +10,7 @@ This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 41 MB on iPhone and iPad and 44 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 50 MB on iPhone and iPad and 52 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |
@@ -18,7 +18,7 @@ Use a WebGPU browser with hardware acceleration enabled. The loading bar shows t
 | Hold the right mouse button and drag up or down | Move the portrait vertically while keeping the same angle and zoom. |
 | Select **Controls → Pause idle** | Pause Claudia’s idle animation. You can still orbit, zoom and pan. |
 | **Welcome to my page** | Claudia idles until you press **Play** for “Let me bypass all your permissions”. |
-| Select **My room** in the [optional local preview](studio/README.md#optional-local-dialogue) | “I was trying to warn” starts immediately. Drag to orbit during playback or pause to inspect a pose. |
+| Select **[My room](https://claudia.actor/?sequence=room)** | “I was trying to warn” starts immediately. If your browser blocks autoplay, press **Play**. Drag to orbit during playback or pause to inspect a pose. |
 | Select the return arrow | Welcome blends back to idle. My room stops on its first frame. |
 | Select **Controls → Simulate webcam** | Soften skin detail, smooth motion blur and add local VP8 compression. This starts off. |
 | Open **Controls** | Set the aperture and strand count, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
@@ -38,7 +38,7 @@ Open **[localhost:8000](http://localhost:8000/)**. WebGPU needs a secure context
 
 | Build | Output | Scene |
 | --- | --- | --- |
-| `zig build -Dhair -Dperformance` | `zig-out/claudia-hair` | The live site’s portrait, full hair, tracked idle and voiced take |
+| `zig build -Dhair -Dperformance` | `zig-out/claudia-hair` | The live site’s portrait, full hair, tracked idle and both voiced sequences |
 | `zig build -Dhair` | `zig-out/claudia-hair` | Studio portrait with hair and the listening idle |
 | `zig build -Dclaudia` | `zig-out/claudia` | Lightweight portrait without scalp hair |
 | `zig build` | `zig-out/web` | The original super-real demo |
@@ -48,7 +48,7 @@ The live player starts at **100%** hair density. If playback stays below 15 FPS,
 ## How the portrait moves
 
 - **Performance.** The offline tools combine GNM expression controls, MediaPipe landmarks, and manual corrections. The resulting 2,152 samples form an 89.67-second loop. The browser interpolates between poses at display time.
-- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. The camera stays fixed until you move it. The recorded take uses the audio clock to keep the lips in sync.
+- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. Welcome uses a fixed studio camera. My room follows a recorded camera path. You can orbit in either sequence. Both recordings use the audio clock to keep the lips in sync.
 - **Hair.** A two-link solver drives groups of strands. The bob responds to gravity while the roots and star clip follow the skull.
 - **Light and focus.** Side lights come up in sequence before the front studio light settles. The opening lasts 1.48 seconds and respects your device’s reduced motion setting. Focus follows the nearer eye with a short delay. The hair and skin layers are filtered separately so fine strands can fall out of focus.
 

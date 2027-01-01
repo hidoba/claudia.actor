@@ -64,18 +64,11 @@ The fixed Poisson disk uses 24 taps plus the center at half resolution. In-focus
 
 The simulation encodes and decodes the rendered canvas locally with WebCodecs VP8 at up to 30 fps. It preserves the camera aspect ratio within a 720p pixel budget and uses 720 kbit/s at 1280 × 720. No camera or microphone is accessed. If VP8 is unavailable the panel reports this and the visual effects stay active. Turning the simulation off closes the encoder and decoder and removes the decoded image.
 
-## Optional local dialogue
+## My room
 
-The standard build uses the existing Welcome performance and its idle loop. The selectable **My room** dialogue needs a separate local sequence pack. This repository does not include that pack. The five files are `warning.js`, `warning-track.js`, `warning.wav`, `warning-room.png` and `warning-light.bin`. The two JavaScript modules run in the page, so use a trusted pack.
+The [live player](https://claudia.actor/) and the `-Dhair -Dperformance` build include both sequences. **Welcome to my page** starts in idle. Select **My room** or open [the direct link](https://claudia.actor/?sequence=room) to play “I was trying to warn”. Press **Play** if the browser blocks audio on arrival. Drag to orbit during playback or while paused. The return arrow resets My room to the first pose and Welcome to idle.
 
-Place the pack under `studio/local-room/` and run the following commands.
-
-```sh
-zig build -Dhair -Dperformance -Droom install
-python3 -m http.server 8000 --bind 127.0.0.1 --directory zig-out/claudia-room
-```
-
-Open [My room](http://localhost:8000/?sequence=room) to play the dialogue directly. Drag to orbit and press the return arrow to pause at the first pose. The player keeps the camera orbit separate from the motion track. The preview has its own output directory and the Pages build only packages the standard player.
+The six-second dialogue pairs `warning.wav` with 144 camera and pose samples in `warning-track.js`. The player projects `warning-room.png` behind the character and interpolates the lighting in `warning-light.bin`. The room projection and corner credit remain visible when depth of field is off. The performance tests check the projected room bounds, lighting stability, head and shoulder motion, blinks and speech timing.
 
 ## Idle and motion blur
 
