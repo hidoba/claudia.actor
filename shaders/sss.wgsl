@@ -85,10 +85,17 @@ override GROOM_FILTER: f32 = 0.;
     let d = min(edge * 1.16, frame.viewport.zw * .72);
     let a = clamp(uv - d, edge, 1. - edge);
     let b = clamp(uv + d, edge, 1. - edge);
-    let tent = .25 * (textureSampleLevel(scene, samp, a, 0.) +
-                      textureSampleLevel(scene, samp, vec2f(a.x,b.y), 0.) +
-                      textureSampleLevel(scene, samp, vec2f(b.x,a.y), 0.) +
-                      textureSampleLevel(scene, samp, b, 0.));
+    let l=textureSampleLevel(scene,samp,a,0.);
+    let r=textureSampleLevel(scene,samp,b,0.);
+    let u=textureSampleLevel(scene,samp,vec2f(a.x,b.y),0.);
+    let v=textureSampleLevel(scene,samp,vec2f(b.x,a.y),0.);
+    var tent=.25*(l+r+u+v);
+    if (tent.a>0.) {
+      let dir=fibre_offset(l,r,u,v,frame.viewport.zw);
+      let along=.5*(textureSampleLevel(scene,samp,clamp(uv-dir,edge,1.-edge),0.)+
+                    textureSampleLevel(scene,samp,clamp(uv+dir,edge,1.-edge),0.));
+      tent=mix(tent,along,.45);
+    }
     let closeUp = smoothstep(4., 10., frame.params.y);
     c = mix(c, tent, GROOM_FILTER * (1. - .55 * closeUp));
   }

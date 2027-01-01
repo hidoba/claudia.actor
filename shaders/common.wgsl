@@ -17,6 +17,16 @@ struct Frame {
   eye_smile: vec4f,      // cheek lift xy, lid tightening zw, viewer's left first
   optics: vec4f,         // nearest skin (mm), focus (mm), circle radius factor (px), radius limit (px)
 }
+// Estimate the local strand tangent as perpendicular to the gradient
+// across a premultiplied four-corner footprint. The opacity term keeps the
+// tangent meaningful on dark silhouettes. Flat regions need no extra blur.
+fn fibre_offset(a:vec4f, b:vec4f, e:vec4f, f:vec4f, pixel:vec2f) -> vec2f {
+  let signal=vec4f(.25,.55,.20,.045);
+  let u=dot(b-a,signal);
+  let v=dot(f-e,signal);
+  let t=vec2f(v-u,u+v);
+  return t*inverseSqrt(.000012+dot(t,t))*pixel*1.35;
+}
 struct SceneOut {
   @location(0) color: vec4f, // linear radiance, without skin diffuse
   @location(1) skin: vec4f,  // rgb = skin diffuse radiance, a = view depth in mm on skin, 0 elsewhere

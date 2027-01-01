@@ -96,19 +96,39 @@ fn strand(uv: vec2f) -> Layer {
 }
 fn groom_at(p: vec4f) -> Layer {
   let uv = p.xy*frame.viewport.zw;
-  let c = strand(uv);
+  let color = textureSampleLevel(scene,samp,uv,0.);
+  let optical = textureSampleLevel(skin,samp,uv,0.);
+  let c = Layer(color,vec2f(optical.x,color.a));
   // Match the groom anti-aliasing footprint on both colour and optical
   // radius, including fractional coverage outside the last solid hair.
   let strength = cut.filterParams.x*(1.-.55*smoothstep(4.,10.,frame.params.y));
   if (strength<=0.) { return c; }
   let d = min(.58/vec2f(textureDimensions(scene)),frame.viewport.zw*.72);
   let k = vec2f(d.x,-d.y);
-  let a = strand(uv-d);
-  let b = strand(uv+d);
-  let e = strand(uv-k);
-  let f = strand(uv+k);
-  return Layer(mix(c.rgba,.25*(a.rgba+b.rgba+e.rgba+f.rgba),strength),
-               mix(c.guide,.25*(a.guide+b.guide+e.guide+f.guide),strength));
+  // Stretch the tent along the moving strand and reduce its transverse
+  // footprint. Cancelled or missing directions revert to the regular tent.
+  let flow = optical.yz/max(.001,color.a);
+  let mag = length(flow);
+  let tangent = flow/max(mag,.001);
+  let weight = smoothstep(.08,.55,mag);
+  let along = tangent*d*(1.15+.89*smoothstep(.55,1.,mag));
+  let across = vec2f(-tangent.y,tangent.x)*d*.68;
+  let u = mix(d,along+across,weight);
+  let v = mix(k,along-across,weight);
+  let a = strand(uv-u);
+  let b = strand(uv+u);
+  let e = strand(uv-v);
+  let f = strand(uv+v);
+  var rgb=.25*(a.rgba+b.rgba+e.rgba+f.rgba);
+  var depth=.25*(a.guide+b.guide+e.guide+f.guide);
+  if (mag<.08 && rgb.a>0.) {
+    let dir=fibre_offset(a.rgba,b.rgba,e.rgba,f.rgba,frame.viewport.zw);
+    let g=strand(uv-dir);
+    let h=strand(uv+dir);
+    rgb=mix(rgb,.5*(g.rgba+h.rgba),.45);
+    depth=mix(depth,.5*(g.guide+h.guide),.45);
+  }
+  return Layer(mix(c.rgba,rgb,strength),mix(c.guide,depth,strength));
 }
 
 fn pack_cut(p: vec4f, c: Layer) -> Pair {

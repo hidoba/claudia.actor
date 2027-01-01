@@ -33,7 +33,7 @@ const shaders = [
   'hair', 'sss', 'post', 'groom', 'groom_depth', 'groom_light', 'fibres', 'velocity', 'shutter', 'lens',
 ];
 const textures = ['skin-albedo', 'enamel', 'eye', 'body'];
-for (const name of ['skin-detail', 'skin-micro', 'dental']) {
+for (const name of ['skin-detail', 'skin-micro', 'dental', 'lips']) {
   for (const plane of 'xyzw') textures.push(`${name}-${plane}`);
 }
 await mkdir(join(release, 'shaders'));

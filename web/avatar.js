@@ -409,6 +409,7 @@ async function createRenderer(device) {
   // studio cut and its indirect shadow switch on and off together.
   const uniforms = groom && new Float32Array(memory.buffer, avatar_buffer(FRAME), avatar_buffer_len(FRAME) / 4);
   const cueFrame = opening ? new Float32Array(uniforms.length) : null;
+  const skinPose = groom && new Float32Array(memory.buffer, avatar_buffer(VERTICES), avatar_buffer_len(VERTICES) / 4);
   const cutPose = groom && new Float32Array(memory.buffer, avatar_buffer(GROOM), avatar_buffer_len(GROOM) / 4);
   let lens;
   let motion;
@@ -451,7 +452,7 @@ async function createRenderer(device) {
       posed = true;
     }
     if (groom) {
-      cutPose[19] = groom.prepare(width,height,plate,cutPose,focus,uniforms,input[4],!refresh);
+      cutPose[19] = groom.prepare(width,height,plate,cutPose,focus,uniforms,input[4],!refresh,skinPose);
       upload(groom.pose, GROOM);
     }
     output.view = plate?.view ?? context.getCurrentTexture().createView();
