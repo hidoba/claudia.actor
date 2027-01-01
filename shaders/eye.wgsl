@@ -44,7 +44,16 @@ const FLESH = 2u;
     let q = CORNEA_RADIUS * CORNEA_RADIUS - CORNEA_CENTER * CORNEA_CENTER * (1.0 - c * c);
     p = frame.eye[side].xyz + d * (max(EYE_RADIUS, CORNEA_CENTER * c + sqrt(q)) + 0.08);
   }
-  return Varyings(frame.view_proj * vec4f(p, 1.0), p, normal, uv, side, kind, ao_aux.x);
+  // The linear lid morph cuts slightly into the dome midway through a
+  // blink. Recess just the coverage mesh along the ray while it crosses.
+  // Keep the optical intersection and the projected silhouette unchanged.
+  var coverage = p;
+  if (STUDIO && kind == 0u && frame.sh[7].w < 0.) {
+    let closed = frame.sh[side+2u].w;
+    let overlap = smoothstep(.08,.42,closed)*(1.-smoothstep(.72,.98,closed));
+    coverage += normalize(p-frame.camera.xyz)*(1.36*overlap);
+  }
+  return Varyings(frame.view_proj * vec4f(coverage, 1.0), p, normal, uv, side, kind, ao_aux.x);
 }
 
 // `at` runs from -1 to 1 across a tile, y up. `size` = tile size in mm on the surface, which picks the mip level, `sharpen` levels finer.
@@ -74,6 +83,59 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   return vec3f(.93,.99,1.) * ((9.5*spot + 6.5*flare)*size*size/variance + .041*exp(-dot(delta,delta)*2.1));
 }
 
+// Interpolated without a polar seam. Samples stay attached to the iris
+// even when the pupil dilates or the specular reflection crosses them.
+fn iris_noise(p: vec2f) -> f32 {
+  let cell = floor(p);
+  let u = smoothstep(vec2f(0.),vec2f(1.),fract(p));
+  let q = dot(cell,vec2f(1.,157.)) + vec4f(0.,1.,157.,158.);
+  let h = fract(q*.1031);
+  let a = h*(h+33.33);
+  let v = fract(a*(a+a));
+  let row = mix(v.xz,v.yw,u.x);
+  return mix(row.x,row.y,u.y);
+}
+
+// A relief approximation to the stroma beneath the clear corneal dome.
+// The refracted sightline intersects the fibres and pigment at different
+// depths. Light arrives through the same curved surface from the key.
+fn iris_relief(at: vec2f, slope: vec2f, key: vec3f, pupil: f32, radius: f32,
+               base: vec3f, side: u32, power: f32) -> vec3f {
+  let span = max(radius-pupil,.1);
+  let u = (length(at)-pupil)/span;
+  let radial = at/max(.01,length(at));
+  let lift = .36*exp(-pow(abs((u-.24)/.28),2.))+.09;
+  let front = at-lift*slope;
+  let dir = front/max(.01,length(front));
+  let tangent = vec2f(-dir.y,dir.x);
+  let x = (length(front)-pupil)/span;
+  let grain = iris_noise(front*3.1+dir*11.)-.5;
+  let axis = dir + vec2f(f32(side)*1.83,.57) + tangent*grain*.039;
+  let fan = iris_noise(axis*8.6+vec2f(1.7,-.4)*x);
+  let arch = .26+.16*(fan-.5)+.063*(iris_noise(axis*31.)-.5);
+  let band = exp(-pow(abs((x-arch)/.165),2.));
+  let pleat = iris_noise(axis*22.+tangent*(x*2.7+.68*fan));
+  let fine = iris_noise(axis*67.+vec2f(4.3,1.9)*x);
+  let crypt = smoothstep(.44,.77,fan*.51+pleat*.49)*exp(-pow(abs((x-arch)/.25),2.));
+  // The key refracts inward at the cornea. Ridges tipped toward it catch
+  // light while the recessed pigment lies behind the raised collarette.
+  let dome = normalize(vec3f(front, sqrt(max(1.,77.1-dot(front,front)))));
+  let light = -refract(-key,dome,1./1.336);
+  let relief = (pleat-.5)*1.4+(fine-.5)*.81;
+  let ridge = normalize(vec3f(tangent*relief+dir*(x-arch)*band*4.,1.));
+  let diffuse = saturate(dot(light,ridge));
+  let edge = 1.-.67*smoothstep(.59,1.,u);
+  let shade = (.49+.66*fan+.48*pleat+.34*grain)*edge*(1.-.78*crypt);
+  let fibers = tile(vec2f(f32(side),0.),dir*(1.93+x*(radius-1.93))/IRIS_TILE,
+                    2.*IRIS_TILE,-.1);
+  let outer = mix(base,fibers,.62)*vec3f(1.05,1.16,.94);
+  let gold = vec3f(1.94,1.41,.63)*fibers;
+  let surface = mix(outer,gold,band*(.68+.46*pleat));
+  let inner = mix(.37,1.,smoothstep(arch-.087,arch+.017,x))*(.72+.56*fine);
+  let scatter = .19 + power*(.46*diffuse+.79*saturate(-dot(radial,key.xy)));
+  return surface * (scatter*shade*inner*(1.-.38*radial.y));
+}
+
 @fragment fn fs(in: Varyings) -> SceneOut {
   let gaze = frame.gaze[in.side].xyz;
   let axis = normalize(frame.eye[1].xyz - frame.eye[0].xyz);
@@ -87,7 +149,10 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let radius = select(CORNEA_RADIUS,8.78,STUDIO);
   let v = normalize(frame.camera.xyz - in.pos);
   let oblique = 1.-saturate(dot(gaze,v));
-  let irisRadius = select(IRIS_RADIUS,6.38-.65*oblique,STUDIO);
+  let handheld = STUDIO && frame.sh[7].w < -1.5;
+  let portrait = select(0.,smoothstep(9.3,11.,frame.camera.w),STUDIO && frame.sh[7].w < 0.);
+  let windowLight = select(portrait,1.,handheld);
+  let irisRadius = select(IRIS_RADIUS,6.38-.65*oblique+windowLight*(.31+.52*oblique),STUDIO);
   let key = key_at(in.pos);
   let l = key.direction;
 
@@ -104,7 +169,7 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let n = normalize(mix(n_white, hit / radius, clear));
   let nv = saturate(dot(n, v));
 
-  let visibility = sun_shadow(in.pos, n_white);
+  let visibility = shadow_at(in.pos, n_white, 1.);
   let sunlit = visibility * key.gain;
 
   let q = vec2f(dot(n_white, right) * (f32(in.side) * 2.0 - 1.0), dot(n_white, up));
@@ -115,24 +180,7 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let bent = refract(-v, hit / radius, 1.0 / 1.336);
   let enter = hit + gaze * CORNEA_CENTER;
   let deep = enter + bent * ((IRIS - height) / min(dot(bent, gaze), -0.1));
-  var at = vec2f(dot(deep, right), dot(deep, up));
-  // Near the tangent the single-sphere ray can miss the MetaHuman
-  // globe. Use the projected entrance pupil through the corneal dome.
-  // Its centre stays on the gaze axis. Compress only the meridian
-  // toward the viewer, leaving the perpendicular diameter intact.
-  let incidence = dot(gaze,v);
-  let grazing = select(0., 1.-smoothstep(.24,.86,incidence), STUDIO);
-  if (grazing > 0.) {
-    let dir = vec2f(dot(v,right),dot(v,up));
-    let sine = max(.0001,length(dir));
-    let meridian = dir/sine;
-    let pos = vec2f(dot(p,right),dot(p,up));
-    let acrossEye = dot(pos,meridian);
-    let tangent = acrossEye*incidence - (dot(p,gaze)-9.68)*sine;
-    let ratio = sqrt(incidence*incidence + .25*sine*sine);
-    let apparent = pos + meridian*(tangent/ratio-acrossEye);
-    at = mix(at,apparent,grazing);
-  }
+  let at = vec2f(dot(deep, right), dot(deep, up));
   let r = length(at);
   let inner = select(PUPIL,1.93,STUDIO);
   let baked = max(inner + (r - pupil) * (irisRadius - inner) / (irisRadius - pupil), 0.0);
@@ -148,6 +196,16 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   if (STUDIO) {
     let fill = ambient(gaze) + frame.sun_color.rgb * sunlit * saturate(dot(gaze,l)) * (.34 + .23*saturate(-at.y/irisRadius));
     iris_light = mix(vec3f(.0115,.0165,.0095) * (.64 + .92*ambient(gaze)), iris * fill * vec3f(.94,.94,.98), aperture);
+    // Keep the original web iris atlas in Wide. Only the extreme
+    // close-up in Macro needs the additional procedural fibres.
+    if (frame.sh[7].w < 0. && !handheld) {
+      let slope = vec2f(dot(bent,right),dot(bent,up))/max(.14,-dot(bent,gaze));
+      let light = normalize(l+vec3f(-.27,.23,0.));
+      let incoming = vec3f(dot(light,right),dot(light,up),dot(gaze,light));
+      let stroma = iris_relief(at,slope,incoming,pupil,irisRadius,iris,in.side,sunlit);
+      let edge = smoothstep(pupil-.065,pupil+.072,r);
+      iris_light = mix(vec3f(.001,.002,.003),stroma,edge);
+    }
     irisMask = 1. - smoothstep(irisRadius - 1.05, irisRadius + .88, r);
     // The temple side sits in shadow. Anchor the falloff to the eye
     // sockets so that it stays put when the character looks around.
@@ -162,29 +220,39 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
     let raised = smoothstep(.12,.31,frame.sh[4u+in.side].w);
     let side = smoothstep(.32,.615,-dot(axis,v));
     white_color *= 1. + .46*raised + vec3f(.455,.27,.31)*side;
-    if (frame.sh[7].w > .5) {
-      iris_light *= mix(vec3f(.067),vec3f(.96,1.02,1.14),aperture);
+    if (handheld) {
+      // Soft window bounce on the exposed globe. Keep the shadow at
+      // the lid margin and sample the sclera atlas through the falloff.
+      let opening = 1.-smoothstep(.42,.95,frame.sh[2u+in.side].w);
+      let window = opening*smoothstep(.15,.83,facing);
+      white_color += white*vec3f(.235,.261,.254)*window;
+      iris_light += iris*.21*window*aperture;
+    } else if (frame.sh[7].w > .5) {
       white_color *= vec3f(.95,.91,.93);
     }
+    if (handheld || frame.sh[7].w > .5) {
+      iris_light *= mix(vec3f(.067),vec3f(.96,1.02,1.14),aperture);
+    }
   }
-  // Keep the grazing rim in the lid shadow even when the occlusion
-  // sheet is viewed edge-on. The white still follows the globe.
-  let cap = smoothstep(LIMBUS - .9,LIMBUS - .5,height)*f32(reach>0.);
-  let dome = smoothstep(5.1,7.3,dot(p,gaze)) * smoothstep(-.39,-.06,incidence);
-  let underLid = smoothstep(-.4,.15,dot(n_white,up));
-  // The studio key can reach the visible side of the eye during
-  // a head turn. Avoid counting the upper lid occlusion twice.
-  let sideFlash = select(0.,smoothstep(.32,.93,dot(v,l))*smoothstep(.58,.98,abs(dot(axis,v))),
-                         STUDIO && frame.sh[7].w > .5);
-  white_color *= mix(vec3f(1.),vec3f(.89,1.04,1.15)*(1.-(.60-.42*sideFlash)*underLid),grazing);
-  iris_light *= 1.-(.20 + .56*underLid)*grazing*(1.-.75*sideFlash);
-  // Light through the wet dome reaches the iris on a side-lit profile.
-  // Limit compensation to the near eye so the far sclera stays in shadow.
-  let nearSide = smoothstep(.54,.997,dot(axis,v)*select(-1.,1.,in.side==1u));
-  let transmission = grazing * sideFlash * nearSide;
-  let body = mix(white_color*(1.+.57*transmission),
-                 iris_light*(1.+vec3f(1.87,1.57,1.25)*transmission*aperture),
-                 irisMask*mix(cap,dome,grazing));
+  if (frame.sh[7].w < -2.5) {
+    // The brow screens the panel as she leans forward. The warm
+    // white and the upper-lid occlusion are lit independently.
+    let lean = smoothstep(-8.,74.,frame.eye[in.side].z);
+    let lampSide = select(vec3f(.941,1.,1.014),vec3f(1.007,.976,.936),in.side == 1u);
+    white_color *= mix(vec3f(.647,.566,.554),vec3f(.492,.377,.349),lean)*lampSide;
+    // Exposure samples of the visible sclera. The upper lid shades the
+    // desk reflection as the eyes reopen and again on the second line.
+    let f = frame.camera.w*24.;
+    let opening = smoothstep(23.,28.,f)*(1.-smoothstep(27.,43.,f));
+    let first = smoothstep(23.,28.,f)*(1.-smoothstep(45.,61.,f));
+    let pause = smoothstep(56.,74.,f)*(1.-smoothstep(83.,94.,f));
+    let second = smoothstep(88.,94.,f)*(1.-smoothstep(96.,112.,f));
+    let release = smoothstep(105.,121.,f);
+    white_color *= 1.-vec3f(.164,.25,.30)*first-vec3f(.138,.153,.156)*opening
+                  +vec3f(.10,.158,.183)*pause-.098*second+vec3f(.11,.164,.243)*release;
+    iris_light *= vec3f(.691,.438,.289)*(.883+.222*lean);
+  }
+  let body = mix(white_color, iris_light, irisMask * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
   let f = fresnel(select(nv,max(.39,nv),STUDIO));
   var wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f
     + min(frame.sun_color.rgb * sunlit * ggx(n, v, l, 0.12, vec3f(F0)), vec3f(12.0));
@@ -192,9 +260,46 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
     // At oblique angles the flash can land on the wet sclera.
     let lamp = catch_at(in.pos);
     let power = select(1.,lamp.gain,frame.sh[6].w > 0.);
-    wet = flash(n,v,lamp.direction,mix(EYE_RADIUS,radius,clear)) * visibility * power * select(.53,1.24,frame.sh[7].w>.5) + vec3f(.0015,.0018,.0016);
+    // Keep the macro catchlight off the pupil as the lens comes head on.
+    let source = select(lamp.direction,normalize(lamp.direction+vec3f(-.32,.29,0.)),frame.sh[7].w < 0.);
+    wet = flash(n,v,source,mix(EYE_RADIUS,radius,clear)) * visibility * power * select(.53,1.24,frame.sh[7].w>.5) + vec3f(.0015,.0018,.0016);
+    if (frame.sh[7].w < 0.) {
+      // A small round catchlight and the oblique reflection of the
+      // light strip travel across the wet surface independently.
+      let ray = reflect(-v,n);
+      let d = ray-source;
+      let spot = 1.-smoothstep(.023,.055,length(d))+.08*exp(-dot(d,d)*62.);
+      let strip = (ray.xy-vec2f(-.58,.35))*vec2f(5.,29.);
+      let panel = (1.-smoothstep(.5,1.32,length(strip)))*smoothstep(.28,.65,ray.z);
+      let reflection = vec3f(2.5)*spot + vec3f(.37,.4,.43)*panel*(.1+smoothstep(.036,.16,oblique)) + vec3f(.014,.019,.024)*saturate(ray.y);
+      wet = vec3f(.001,.002,.002) + visibility*power*reflection*(.61+15.*f);
+      // The soft window and its dividers move across the cornea as she
+      // turns away from the close light and back towards the viewer.
+      let end = windowLight;
+      let pane = select(vec2f(dot(ray,vec3f(.88,.02,.47)),ray.y-.19),
+                        vec2f(dot(ray,vec3f(.62,-.09,.78)),ray.y-.037),handheld);
+      let bounds = 1.-smoothstep(vec2f(.27,.39),vec2f(.36,.49),abs(pane)*select(1.,1.62,handheld));
+      let bars = smoothstep(.006,.032,abs(abs(pane.x+.046)-.119));
+      let glass = bounds.x*bounds.y*select(bars,.45+.55*bars,handheld)*smoothstep(.22,.67,ray.z);
+      let sky = (.35+.47*smoothstep(-.4,.2,pane.y))*vec3f(.17,.21,.23);
+      let glints = .79*(1.-smoothstep(.043,.081,length(pane-vec2f(-.19,.13))));
+      wet += end*power*(.31+.69*visibility)*(.46+16.*f)*(glass*sky+glints);
+      let rim = vec2f(dot(ray,vec3f(.86,0.,-.51)),ray.y-.15);
+      let softbox = 1.-smoothstep(vec2f(.20,.29),vec2f(.26,.39),abs(rim));
+      let window = softbox.x*softbox.y*smoothstep(.22,.62,ray.z)*smoothstep(.007,.03,abs(rim.x-.036));
+      wet += end*power*window*vec3f(.078,.093,.106)*(.38+14.*f);
+      if (handheld) {
+        // The small, cool pane sits to the left of the main reflection.
+        let spec = (pane-vec2f(-.03,-.103))*vec2f(13.,10.);
+        wet += vec3f(.42,.58,.86)*exp(-dot(spec,spec))*smoothstep(.26,.64,ray.z)*(.48+.52*visibility);
+        wet += glass*vec3f(.21,.35,.55)*(.35+10.*f)*(.38+.62*visibility);
+      }
+      wet *= 1.-.24*end;
+    }
   }
-  wet *= 1. - grazing * (.32 + .52*underLid);
+  if (frame.sh[7].w < -2.5) { wet *= .55;
+    let glint = (reflect(-v,n).xy-vec2f(-.19,.176))*vec2f(10.,11.);
+    wet += vec3f(.93,.88,.79)*exp(-dot(glint,glint))*visibility; }
   return SceneOut(vec4f(body * (1.0 - f) + wet, 1.0), vec4f(0.0));
 }
 
@@ -236,10 +341,10 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
   let petal = (p-vec2f(.94,1.22))*vec2f(2.75,3.8)-slope;
   let bulb = (p-vec2f(.68,.53))*vec2f(.48,.83);
   var corner = light*select(1.,lamp.gain,frame.sh[6].w > 0.)*vec3f(1.,.85,.77)*sparkle*select(.43,.88,side);
-  corner += vec3f(.055,.026,.022)*exp(-dot(bed,bed)) + vec3f(.084,.051,.041)*exp(-arc*arc-fold.y*fold.y);
+  corner += vec3f(.119,.032,.019)*exp(-dot(bed,bed)) + vec3f(.084,.051,.041)*exp(-arc*arc-fold.y*fold.y);
   corner += vec3f(.24,.18,.16)*exp(-dot(petal,petal));
   corner *= 1.-.33*smoothstep(.22,.74,abs(slope.x));
-  corner += vec3f(.036,.017,.013)*exp(-dot(bulb,bulb))*(.78+.21*sparkle);
+  corner += vec3f(.081,.022,.015)*exp(-dot(bulb,bulb))*(.78+.21*sparkle);
 
   // The lower strip has its own U range on each side. Filter the thin
   // moving return to preserve energy when it is narrower than one pixel.
@@ -267,7 +372,8 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
   let footprint = fwidth(vec3f(in.rest_x,in.uv.yx));
   if (STUDIO && in.kind == 7u) {
     let open = 1. - frame.sh[in.side].w;
-    return SceneOut(vec4f(meniscus(in,footprint)*open,0.),vec4f(0.));
+    let rim = select(select(1.,1.62,frame.sh[7].w < -1.5),.67,frame.sh[7].w < -2.5);
+    return SceneOut(vec4f(meniscus(in,footprint)*open*rim,0.),vec4f(0.));
   }
   if (in.kind == 5u) {
     // The studio occlusion sheet already moves with both lids. v is
@@ -276,10 +382,11 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
     let outer = 1. - smoothstep(.16,.42,in.uv.x);
     let inner = smoothstep(.65,.855,in.uv.x);
     let edge = smoothstep(-.04,.08,in.uv.y)*(1.-smoothstep(.85,1.,in.uv.y));
-    let dark = saturate(.54*top + .72*outer + .46*inner) * edge * (1.-frame.sh[in.side].w);
+    let upper = select(.54,.84,frame.sh[7].w < -1.5);
+    let dark = saturate(upper*top + .72*outer + .46*inner) * edge * (1.-frame.sh[in.side].w);
     // Warm reflected light from the inner lid keeps the wet corner
     // translucent where the upper and lower folds come together.
-    let bounce = mix(vec3f(.03,.026,.018),vec3f(.232,.104,.091),inner);
+    let bounce = mix(vec3f(.03,.026,.018),vec3f(.33,.096,.091),inner);
     return SceneOut(vec4f(bounce*dark,dark),vec4f(0.));
   }
   if (in.kind == SHADE) {

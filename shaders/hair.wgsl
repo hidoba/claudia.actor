@@ -18,20 +18,90 @@ override LASHES: i32 = 0;
 const FUZZ = 0.0;
 const BROW = 1.0;
 const LASH = 2.0;
+override LENS_FIBRE: bool = false;
+override LASH_START: u32 = 0u;
 const SHUT_LASH = 4.0;
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   let first = i * 8u + 1u;
   let look = hair[first - 1u];
-  let k = max(v / 2u, 1u);
-  let p = hair[first + k];
   if (LASHES > 0 && (LASHES == 2) != (look.w == LASH || look.w == SHUT_LASH)) {
     return Varyings(vec4f(0.,0.,-1.,1.),vec4f(0.),vec4f(0.),vec4f(0.),vec3f(0.,0.,1.),vec4f(0.));
+  }
+  // The lens draw has 16 intervals along each curved shaft. The normal
+  // draw keeps the compact six-point groom and skips these strands.
+  let split = STUDIO && frame.sh[7].w < 0. && frame.optics.z > 0. && (look.w == LASH || look.w == FUZZ);
+  // The original Wide lashes started at 9670. Keep each fibre's
+  // density, taper and curl when a new brow or vellus groom precedes it.
+  let id = select(i, i-LASH_START+9670u, LENS_FIBRE && look.w == LASH);
+  let seed = fract(f32((id*2654435761u)>>8u)/16777216.);
+  let upper = smoothstep(43.,62.,floor(hair[first+1u].w));
+  let shut = max(frame.sh[0].w,frame.sh[1].w);
+  let handheld = STUDIO && frame.sh[7].w < -1.5;
+  let density = mix(select(.68,.94,frame.sh[7].w < -2.5),select(select(.235,.52,handheld),.30,frame.sh[7].w < -2.5),upper);
+  if (split != LENS_FIBRE || (split && look.w == LASH && seed > density+.18*upper)) {
+    var empty: Varyings;
+    empty.clip = vec4f(0.,0.,-1.,1.);
+    return empty;
+  }
+  let k = clamp(v / 2u, 1u, 6u);
+  let u = select(f32(k-1u)*.2, f32(v/2u)/16., LENS_FIBRE && look.w == LASH);
+  var p = hair[first + k];
+  let macroLash = STUDIO && frame.sh[7].w < 0. && look.w == LASH;
+  var t = normalize(hair[first + clamp(k + 1u, 2u, 6u)].xyz - hair[first + k - min(k - 1u, 1u)].xyz);
+  if (macroLash) {
+    // Sample a cubic through the groom's root and tip. Use its tangent
+    // to turn the ribbon smoothly around the tight curl of the lower lid.
+    // A small fixed change of reach and splay per follicle breaks up
+    // clusters while both control points follow the lid rotation.
+    let skew = fract(f32((i*2246822519u)>>8u)/16777216.)-.5;
+    let axis = normalize(frame.eye[1].xyz-frame.eye[0].xyz);
+    let root = hair[first+1u].xyz;
+    let a = mix(hair[first+1u].xyz,hair[first+3u].xyz,u);
+    let b = mix(hair[first+3u].xyz,hair[first+4u].xyz,u);
+    let c = mix(hair[first+4u].xyz,hair[first+6u].xyz,u);
+    let ab = mix(a,b,u);
+    let bc = mix(b,c,u);
+    let outer = smoothstep(25.,44.,abs(dot(root-.5*(frame.eye[0].xyz+frame.eye[1].xyz),axis)));
+    let reach = select(1.,mix(1.09,.79,upper),frame.sh[7].w < -2.5)*(.84+.24*fract(seed*53.))*select(1.,1.+(.05+.27*outer)*upper,handheld);
+    var splay = axis * (.59*skew);
+    // As the lid rolls shut, the lash base turns down and the tip
+    // continues out over the lower lid. Preserve its measured length.
+    let side = u32(distance(root,frame.eye[1].xyz)<distance(root,frame.eye[0].xyz));
+    let blink = upper*smoothstep(.19,.89,frame.sh[side+2u].w);
+    let forward = normalize(cross(axis,vec3f(0.,1.,0.)));
+    let down = cross(axis,forward);
+    let chord = hair[first+6u].xyz-root;
+    let extent = length(chord);
+    let fall = (forward*.80+down*(.67+.27*skew))*extent+axis*dot(chord,axis)*.67;
+    let curl = (forward*.14-down*.306+axis*(skew*.31))*extent;
+    // At halfway the lashes point nearly at the lens. Line up the
+    // projected tangents so the tips do not fold over the shafts.
+    let mid = 4.*blink*(1.-blink);
+    let straight = normalize(mix(chord,fall+curl,blink))*extent;
+    let path = mix(mix(mix(ab,bc,u)-root,u*(fall+curl*u),blink),straight*u,.88*mid);
+    let tangent = mix(mix(3.*(bc-ab),fall+2.*u*curl,blink),straight,.88*mid);
+    // Each follicle emerges at its own height across the narrow
+    // anterior margin. Carry this offset through the curl.
+    let inset = (.66+.74*fract(seed*37.))*blink*smoothstep(.35,.91,blink);
+    var base = forward*(1.33*inset+.35*blink)-down*inset;
+    if (handheld) {
+      // The outside fan sweeps toward the temples, the inner row
+      // emerges close to the rim and curves gently away from it.
+      let outwards = axis*select(-1.,1.,side==1u);
+      splay += upper*(outwards*(3.74*outer+.84*skew) + down*(.56+.9*skew+1.1*outer))*(1.-.55*blink);
+      base += upper*(1.-blink)*(.63*down+.22*forward);
+      if (frame.sh[7].w < -2.5) {
+        splay -= upper*(1.-blink)*(2.1*outer*outwards+down*(1.15+1.42*outer+skew*2.35));
+        base *= .56;
+      }
+    }
+    p = vec4f(root + path*reach + splay*u*u + base*(1.-u) - down*(mid*.54*(1.-u)),hair[first+1u].w);
+    t = normalize(tangent*reach+2.*u*splay+down*mid*.54-base);
   }
   let to_eye = normalize(frame.camera.xyz - p.xyz);
   let key = key_at(p.xyz);
   let l = key.direction;
-  let t = normalize(hair[first + clamp(k + 1u, 2u, 6u)].xyz - hair[first + k - min(k - 1u, 1u)].xyz);
   let up = normalize(hair[first + 1u].xyz - hair[first].xyz);
 
   // Azimuthal lobes: mirror reflection, light passing through, light bouncing inside (Karis, "Physically Based Hair Shading").
@@ -57,9 +127,12 @@ const SHUT_LASH = 4.0;
   }
   let lash = STUDIO && look.w == LASH;
   // Extra coverage near the lash roots, tapering into separate fine tips.
-  let spread = mix(1.08,.94,smoothstep(2.,6.,f32(k)));
+  let taper = (1.-.86*pow(u,1.42))*(1.-smoothstep(.88,1.,u));
+  let spread = select(mix(1.08,.94,smoothstep(2.,6.,f32(k))),
+                      select(.45,mix(1.17,select(.82,1.08,handheld),upper),LENS_FIBRE)*(.85+.39*fract(seed*17.))*taper,macroLash);
   let brow = STUDIO && look.w == BROW;
-  let radius = floor(p.w) * 0.001 * frame.params.y * select(select(1.,1.14,brow),spread,lash);
+  let emergence = select(1.,(.29+.71*smoothstep(.01,.138,u))*(1.-.13*shut),macroLash);
+  let radius = emergence * floor(p.w) * 0.001 * frame.params.y * select(select(1.,1.14,brow),spread,lash);
   // The original portrait only needs fuzz along the outline. The root decides for the whole hair.
   let slant = abs(dot(up, normalize(frame.camera.xyz - hair[first].xyz)));
   var opacity = select(1.0, smoothstep(0.2, 0.1, slant), look.w == FUZZ);
@@ -79,7 +152,6 @@ const SHUT_LASH = 4.0;
       // curved midsection. The skin remains visible at fine tips.
       let rim = lobe(sl + sv - .17,.29) * around * (.5+.5*wrap);
       // Stable cuticle variation, independent of the camera and expression.
-      let seed = fract(f32((i*2654435761u)>>8u)/16777216.);
       let flash = select(1.,.32,frame.sh[7].w > .5);
       let gloss = (.006+.025*seed*seed) * lobe(sl+sv-.10*seed,.16+.15*seed);
       sun += frame.sun_color.rgb * day * flash * (gloss + (.004 + .040*sqrt(color)) * rim);
@@ -101,8 +173,30 @@ const SHUT_LASH = 4.0;
         let overlap = smoothstep(.60,.99,abs(dot(axis,to_eye)));
         opacity *= 1.-overlap*mix(.20,.53,smoothstep(1.,4.,f32(k)));
       }
+      // Let the first segment emerge gradually from the lid.
+      if (macroLash) {
+        opacity *= (.85+.15*fract(17.*seed))*smoothstep(.006,.15,u);
+        // Broad reflections along the fibre, strongest through the curl.
+        sun += frame.sun_color.rgb*day*around*(.014+.025*seed)*lobe(sl+sv-.16,.19);
+        if (LENS_FIBRE && seed > density) { opacity *= smoothstep(.1,.77,shut); }
+        opacity *= 1.+.16*shut;
+      }
     }
     sky += select(vec3f(.44),vec3f(1.19,1.32,.93),lash) * color;
+    if (macroLash) {
+      sun *= 1.-.71*shut;
+      sky *= mix(vec3f(1.),vec3f(.72,.426,.362),shut);
+      if (handheld) {
+        sun *= .32;
+        sky *= .33;
+      }
+    }
+    if (frame.sh[7].w < -2.5 && look.w == BROW) {
+      opacity *= 1.24;
+      sky *= .45;
+      sun *= .47;
+    } else if (handheld && look.w == BROW) { opacity *= .81; }
+    if (frame.sh[7].w < -2.5 && lash) { opacity *= 1.02; }
     if (frame.sh[7].w > .5) { sky *= .17; }
   }
   if (STUDIO && look.w == FUZZ) {
@@ -114,19 +208,45 @@ const SHUT_LASH = 4.0;
     sky = sqrt(color) * fill * (.59 + .48 * rim);
     sun = sqrt(color) * frame.sun_color.rgb * scatter * (.48 + .67 * sheen + rim * .56);
     opacity = (.17 + .53 * smoothstep(2.,9.,frame.params.y)) * (.69 + .31 * rim);
+    // Warm translucent shafts with a darker base. The soft grazing
+    // reflection gets brighter as hairs lift clear of the silhouette.
+    let magnify = select(0.,smoothstep(8.,30.,frame.params.y),frame.sh[7].w < 0.);
+    let scatterTint = mix(vec3f(.064,.037,.021),vec3f(.78,.61,.48),seed);
+    let sheenWeight = .32+.54*rim+.14*seed;
+    sun = mix(sun,scatterTint*frame.sun_color.rgb*scatter*(.54+sheen*(.46+.64*rim)),magnify);
+    sky = mix(sky,scatterTint*fill*sheenWeight+vec3f(.15,.128,.10)*rim,magnify);
+    opacity *= mix(1.,(1.46+.33*seed+.21*rim)*(.43+.57*smoothstep(0.,.29,u)),magnify);
+    if (handheld) { opacity *= .22; }
   }
 
   var bleed = select(vec4f(0.0), vec4f(fill * vec3f(0.13, 0.03, 0.015) * saturate(dot(up, to_eye)), 8.0 * radius), look.w == SHUT_LASH);
   // Fade a narrow contact shadow into the lit skin between lash roots.
   if (brow) { bleed.a = 2.8 * radius * (1.-smoothstep(1.,5.,f32(k))); }
-  if (lash) { bleed.a = 4.4 * radius * (1.-smoothstep(2.,5.,f32(k))); }
+  if (lash) { bleed.a = 4.4 * radius * (1.-smoothstep(.2,.8,u)); }
   // Integrate the narrow ribbons over a soft pixel footprint at portrait
   // distance. Preserve their energy and leave the rest of the face sharp.
   if (lash || brow) { bleed.r = select(.35,.03,frame.sh[7].w > .5)*(1.-smoothstep(3.,9.,frame.params.y)); }
+  if (macroLash) {
+    bleed.r += (.011+.027*shut)*frame.params.y;
+    bleed.a *= 1.-.21*shut;
+    // Short longitudinal catches on the round shafts. The extra
+    // channels are unused for the skin diffusion pass in studio.
+    let band = 1.-smoothstep(.008,.066,abs(u-.176-.11*fract(5.*seed)));
+    bleed.g = (.009+.71*pow(fract(seed*41.),4.))*band*upper*shut;
+    // At mid-blink the shaft sweeps across the lens axis. Broaden
+    // the footprint at that angle, resolving the resting lashes again
+    // at both ends of the blink.
+    let travel = smoothstep(.16,.53,shut)*(1.-smoothstep(.53,.87,shut));
+    bleed.b = upper*travel*frame.params.y*(.137+.1*u);
+  }
+  if (STUDIO && look.w == FUZZ && frame.sh[7].w < 0.) {
+    bleed.a = 2.8*radius*(1.-smoothstep(0.,.54,u));
+    bleed.r = .003*frame.params.y;
+  }
   let from_middle = (f32(v & 1u) * 2.0 - 1.0) * (radius + 0.5 + bleed.a + select(0.,bleed.r,STUDIO));
   let pos = p.xyz + normalize(cross(t, to_eye)) * (from_middle / frame.params.y);
   var clip = frame.view_proj * vec4f(pos, 1.0);
-  if (opacity == 0.0) { clip = vec4f(0.0, 0.0, -1.0, 1.0); }
+  if (opacity == 0.0 && !macroLash) { clip = vec4f(0.0, 0.0, -1.0, 1.0); }
   return Varyings(clip, vec4f(sky, radius), vec4f(sun * key.gain, opacity), vec4f(p.xyz, from_middle), up, bleed);
 }
 
@@ -134,7 +254,7 @@ fn lobe(x: f32, width: f32) -> f32 {
   return exp(-0.5 * x * x / (width * width)) / (2.5066 * width);
 }
 
-fn shade(in: Varyings) -> SceneOut {
+fn fibre(in: Varyings) -> SceneOut {
   let lit = sun_shadow(in.pos_side.xyz + in.root_normal, in.root_normal);
   // Share of the pixel that the hair covers, so hairs thinner than a pixel fade out evenly. The limits matter on partly covered pixels,
   // where multisampling evaluates the inputs a little outside the ribbon.
@@ -146,23 +266,19 @@ fn shade(in: Varyings) -> SceneOut {
   let round = 0.45 + 0.7 * sqrt(1.0 - side * side);
   let occlude = select(max(alpha, shaded), 0., STUDIO);
   let coverage = alpha + select(0., .135*shaded*(1.-alpha), STUDIO);
+  // Tight reflection across the cylindrical shaft, fading at both edges.
+  let flash = select(0.,in.bleed.g*exp(-7.*side*side),STUDIO && LENS_FIBRE);
   let tint = select(in.bleed.rgb,vec3f(0.),STUDIO);
-  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round - tint) * alpha, coverage), vec4f(0.0, 0.0, 0.0, occlude));
+  return SceneOut(vec4f((max(in.sky.rgb + in.sun.rgb * lit, vec3f(0.0)) * round + flash*vec3f(.97,.93,.8) - tint) * alpha, coverage), vec4f(0.0, 0.0, 0.0, occlude));
 }
 
-@fragment fn fs(in: Varyings) -> SceneOut {
-  return shade(in);
-}
+@fragment fn fs(in: Varyings) -> SceneOut { return fibre(in); }
 
-// The body layer has no depth under a lash that leaves the face, so there it
-// would count as empty wall. Store its own circle of confusion, like
-// fs_layer_lens in groom.wgsl.
-struct LensLash {
-  @location(0) color: vec4f,
-  @location(1) radius: vec4f,
-}
-@fragment fn fs_layer_lens(in: Varyings) -> LensLash {
-  let c = shade(in).color;
-  let r = clamp(frame.optics.z*(1.-frame.optics.y*in.clip.w),-frame.optics.w,frame.optics.w);
-  return LensLash(c,vec4f(r*c.a,0.,0.,c.a));
+// Keep the optical radius of a lash independent of the iris, sclera or
+// lid behind it. The lens integrates it once with the other fine strands.
+@fragment fn fs_fine(in: Varyings) -> SceneOut {
+  let c = fibre(in).color;
+  let focus = frame.optics.z*(1.-frame.optics.y*in.clip.w);
+  let r = clamp(select(focus,-in.bleed.b,in.bleed.b>abs(focus)),-frame.optics.w,frame.optics.w);
+  return SceneOut(c,vec4f(r*c.a,0.,0.,c.a));
 }

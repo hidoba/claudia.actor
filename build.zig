@@ -5,6 +5,8 @@ pub fn build(b: *std.Build) void {
     // zig build: a folder ready to serve in zig-out/web. It is staged in the cache, and web/publish.sh replaces the site in one step.
     const hair = b.option(bool, "hair", "Build Claudia with the studio cut and hair clip") orelse false;
     const performance = b.option(bool, "performance", "Include the studio performance and voice") orelse false;
+    const room = b.option(bool, "room", "Include the local My room sequence in a separate preview") orelse false;
+    if (room and !(hair and performance)) @panic("-Droom requires -Dhair -Dperformance");
     const claudia = (b.option(bool, "claudia", "Build the Claudia portrait") orelse false) or hair or performance;
     const wasm = b.addExecutable(.{ .name = "avatar", .root_module = core(b, claudia, .{
         .cpu_arch = .wasm32,
@@ -43,6 +45,12 @@ pub fn build(b: *std.Build) void {
     if (performance) {
         _ = site.addCopyFile(b.path("studio/performance.wav"), "performance.wav");
         _ = site.addCopyFile(b.path("studio/performance.js"), "performance.js");
+        _ = site.addCopyFile(b.path("studio/stream.js"), "stream.js");
+    }
+    if (room) {
+        for ([_][]const u8{ "warning-room.png", "warning-light.bin", "warning.wav", "warning.js", "warning-track.js" }) |file| {
+            _ = site.addCopyFile(b.path(b.fmt("studio/local-room/{s}", .{file})), file);
+        }
     }
     if (hair) {
         _ = site.addCopyFile(packet(b, "groom.bin"), "groom.bin");
@@ -67,9 +75,13 @@ pub fn build(b: *std.Build) void {
     }
     const publish = b.addSystemCommand(&.{ "/bin/sh", "web/publish.sh" });
     publish.addDirectoryArg(site.getDirectory());
-    publish.addDirectoryArg(b.graph.path(.install_prefix, if (hair) "claudia-hair" else if (claudia) "claudia" else "web"));
+    publish.addDirectoryArg(b.graph.path(.install_prefix, if (room) "claudia-room" else if (hair) "claudia-hair" else if (claudia) "claudia" else "web"));
     publish.addArg(if (claudia) "claudia" else "original");
-    if (performance) publish.addArg(if (hair) "data-groom data-performance" else "data-performance") else if (hair) publish.addArg("data-groom");
+    if (room) {
+        publish.addArg("data-groom data-performance data-room");
+    } else if (performance) {
+        publish.addArg(if (hair) "data-groom data-performance" else "data-performance");
+    } else if (hair) publish.addArg("data-groom");
     publish.has_side_effects = true;
     b.getInstallStep().dependOn(&publish.step);
 

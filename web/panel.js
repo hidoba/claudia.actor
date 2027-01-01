@@ -1,6 +1,6 @@
 // Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
 // The controls beside him. A press writes into the core's input (see ENGINE.md) or moves the camera.
-import { afterFrame, beforeFrame, input, lensSettings, motionBlur, turnTo, view } from './avatar.js';
+import { afterFrame, beforeFrame, input, lensSettings, motionBlur, simulateWebcam, turnTo, view } from './avatar.js';
 
 const MOOD = 11; // index into the input
 const studio = document.documentElement.dataset.portrait === 'claudia';
@@ -27,6 +27,37 @@ if (!studio) for (const [name, mood, duration] of MOODS) add(moods, name, button
   feel(button, mood);
   if (duration) ending = setTimeout(feel, duration);
 });
+
+if (studio && document.documentElement.hasAttribute('data-performance') &&
+    document.documentElement.hasAttribute('data-lens') && !new URLSearchParams(location.search).has('capture')) {
+  const section = document.createElement('section');
+  section.innerHTML = '<h2>Simulate webcam</h2><div class="line" id="webcam" role="group" aria-label="Simulate webcam"></div>';
+  const buttons = section.lastElementChild;
+  const status = document.createElement('small');
+  status.setAttribute('role','status');
+  const report = text => { status.textContent = text; section.append(status); };
+  let choice;
+  for (const label of ['Off','On']) add(buttons,label,async button => {
+    if (choice===button) return;
+    choice = button;
+    press(buttons,choice);
+    status.remove();
+    if (label==='Off') return simulateWebcam(null);
+    try {
+      const {callPreview} = await import('./stream.js');
+      if (choice===button) simulateWebcam(callPreview(document.querySelector('canvas'),report));
+    } catch (error) {
+      if (choice!==button) return;
+      choice = buttons.firstElementChild;
+      press(buttons,choice);
+      report('Could not load webcam simulation.');
+      console.warn(error);
+    }
+  });
+  choice = buttons.firstElementChild;
+  press(buttons,choice);
+  panel.append(section);
+}
 
 if (studio && document.documentElement.hasAttribute('data-motion')) {
   const section = document.createElement('section');
@@ -142,5 +173,10 @@ if (input && studio) {
   });
   panel.querySelector('summary').after(section);
   addFrameRate();
-  if (document.documentElement.hasAttribute('data-performance')) import('./performance.js');
+  if (document.documentElement.hasAttribute('data-performance') && !new URLSearchParams(location.search).has('capture')) {
+    import('./performance.js').catch(error => {
+      console.error(error);
+      document.querySelector('#loading')?.fail(error);
+    });
+  }
 }

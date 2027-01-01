@@ -19,6 +19,11 @@ const SHADERS = ['shadow', ...LIT, 'sss', 'post'];
 const withGroom = document.documentElement.hasAttribute('data-groom');
 if (withGroom) SHADERS.push('fibres','groom_light','groom','groom_depth','velocity','shutter','lens');
 let blur = true;
+let webcam;
+export function simulateWebcam(preview) {
+  webcam?.close();
+  webcam = preview;
+}
 export const lensSettings = { mode:'poisson', aperture:4 };
 export function motionBlur(enabled) { blur = enabled; }
 const studio = document.documentElement.dataset.portrait === 'claudia';
@@ -81,12 +86,15 @@ function downloaded(count) {
 const idleReady = studio && Promise.all([import('./idle.js'), load('idle.bin'), import('./packets.js')])
   .then(async ([m,blob,codec]) => m.idleSampler(await codec.decodePacket(blob)))
   .catch(error => error);
-export const studioAudio = document.documentElement.hasAttribute('data-performance')
-  && load('performance.wav').catch(() => null);
-let idleSampler;
+const performances = document.documentElement.hasAttribute('data-performance');
+export const studioAudio = performances && load('performance.wav').catch(() => null);
+const dialogue = performances && withGroom && document.documentElement.hasAttribute('data-room');
+export const roomAudio = dialogue && load('warning.wav').catch(() => null);
+export let idleSampler;
+let track, macroFocus;
 let idleTime = 0;
 const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'dental', ''], [8, 'enamel', '-srgb'], [11, 'body', '-srgb'],
-  [9, 'skin-micro', ''], [10, 'eye', '-srgb'], [12, 'lips', '']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
+  [9, 'skin-micro', ''], [10, 'eye', '-srgb'], [15, 'lips', '']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
   [8, 'clothes-albedo', '-srgb'], [9, 'clothes-detail', ''], [10, 'eye', '-srgb']];
 
 // Fills a mip level from the one above, or level 0 of a detail map from its four gray images.
@@ -164,7 +172,11 @@ async function createRenderer(device) {
     { binding: 7, visibility: VERTEX, buffer: { type: 'read-only-storage' } }, ...TEXTURES.map(([binding]) => image(binding))];
   // WGSL checks resources before specializing STUDIO. Supply the same
   // layout for the original portrait without loading a second skin map.
-  if (!studio) sceneLayout.push(image(11), image(12));
+  if (!studio) sceneLayout.push(image(11), image(15));
+  sceneLayout.push(image(12,'depth'), image(13), sampler(14,'non-filtering'),
+    { binding: 16, visibility: VERTEX, texture: { sampleType: 'float' } });
+  const faceSize = studio && withGroom && document.documentElement.hasAttribute('data-performance')
+    ? (mobile ? 1024 : 2048) : 0;
   const pairLayout = [image(0), image(1)];
   const fillLayout = [image(0), image(1), image(2), image(3)];
   const bind = (entries, ...resources) => device.createBindGroup({ layout: device.createBindGroupLayout({ entries }),
@@ -198,9 +210,20 @@ async function createRenderer(device) {
   const tear = { targets: [studio ? fibre : { format: HDR, blend: { color: over, alpha: over } }, blended],
     depthStencil: { ...depthStencil, depthWriteEnabled: false } };
   const canvasFormat = studio ? navigator.gpu.getPreferredCanvasFormat() : 'bgra8unorm';
-  const screen = { layouts: [sceneLayout, pairLayout], targets: [{ format: HDR }] };
+  // The lens combines seven textures. Keep the extra face shadow maps and
+  // lip detail out of screen passes to stay within WebGPU's 16-texture limit.
+  const screenLayout = sceneLayout.filter(entry => entry.binding < 12);
+  // A screen effect shared by the lens and shutter, independent of the
+  // rig's frame data, lighting presets and the selected performance.
+  const webcamFlag = withGroom && device.createBuffer({label:'Simulate webcam',size:4,
+    usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  if (webcamFlag) screenLayout.push({...uniform,binding:17,visibility:FRAGMENT});
+  let webcamActive = false;
+  const screen = { layouts: [screenLayout, pairLayout], targets: [{ format: HDR }] };
   const compiled = Promise.all([
     pipeline({ file: 'shadow', layouts: [shadowLayout], buffers: [vertexStream], depthStencil }),
+    faceSize && pipeline({ file:'shadow', layouts:[shadowLayout], buffers:[vertexStream],
+      depthStencil, constants:{FACE_LIGHT:1} }),
     pipeline({ ...scene, file: 'background', depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' } }),
     pipeline({ ...scene, file: 'hair', primitive: { topology: 'triangle-strip' }, targets: [fibre, blended],
       depthStencil: { ...depthStencil, depthWriteEnabled: false } }),
@@ -304,21 +327,73 @@ async function createRenderer(device) {
     mipmapFilter: 'linear', maxAnisotropy: 8 });
   const comparison = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
   const groomReady = cut?.then(([{ createGroom }, packet]) =>
-    createGroom(device, { packet, pipeline, scene, shadowLayout, bind, vertexStream, pairLayout, mobile, frame, recovering, lashCount: strandCount,
+    createGroom(device, { packet, pipeline, scene, screenLayout, shadowLayout, faceSize, bind, vertexStream, pairLayout, mobile, frame, recovering, lashCount: strandCount,
       source:sources.common+sources.lighting+sources.groom+sources.groom_light, pose: buffer(GROOM, GPUBufferUsage.UNIFORM) }));
-  const [[views, [shadowPipeline, background, hair, bareHair, blurAcross, blurDown, post, ...materials]], groom] =
+  const [[views, [shadowPipeline, faceOpaque, background, hair, bareHair, blurAcross, blurDown, post, ...materials]], groom] =
     await Promise.all([surfaces, groomReady]);
   loading?.update('Setting up the renderer…');
   const byBinding = [{ buffer: frame }, anisotropic, comparison, shadowMap];
   byBinding[7] = { buffer: strands };
   TEXTURES.forEach(([binding], i) => { byBinding[binding] = views[i]; });
-  if (!studio) byBinding[11] = byBinding[4];
+  if (!studio) byBinding[15] = byBinding[11] = byBinding[4];
   const shadowBindings = bind(shadowLayout, { buffer: frame });
+  // Outside Macro, bind existing views and keep the regular single shadow pass.
+  byBinding[12] = shadowMap;
+  byBinding[13] = views[0];
+  byBinding[14] = device.createSampler();
+  // Both scenes share the same device. Keep the room ready for an instant switch.
+  byBinding[16] = byBinding[4];
+  if (dialogue) {
+    const packet = await load('warning-light.bin');
+    const magic = await packet.slice(0,4).text();
+    if (magic !== 'CL4\0') throw Error('Unknown dialogue light format');
+    const decoded = packet.slice(4).stream().pipeThrough(new DecompressionStream('gzip'));
+    const bytes = await new Response(decoded).arrayBuffer();
+    const w=2048, rows=35, keys=73, h=rows*keys;
+    if (bytes.byteLength!==w*h*4 || avatar_buffer_len(VERTICES)>w*rows*6*4)
+      throw Error('Dialogue lighting does not match the mesh');
+    const light = device.createTexture({label:'Dialogue surface lighting',size:[w,h],
+      format:'rgba8unorm',usage:TEXTURE_BINDING|COPY_DST});
+    queue.writeTexture({texture:light},bytes,{bytesPerRow:4*w},[w,h]);
+    byBinding[16] = light.createView();
+  }
   const sceneBindings = bind(sceneLayout, ...byBinding);
+  const faceResources = byBinding.slice();
+  let faceBindings, faceDepth, opacity;
   // Screen-space taps must stop at the edge, including the first pixel
   // of a close-up. The repeating material sampler wraps into the shirt.
   byBinding[1] = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' });
-  const screenBindings = bind(sceneLayout, ...byBinding);
+  // Only screen passes need the room. Keep torso materials in the scene
+  // group and reuse their texture slot in the final lens composite.
+  if (dialogue) {
+    const room = await createImageBitmap(await load('warning-room.png'));
+    // Filter the room once in its own pixels. Camera motion can then
+    // use one bilinear lookup without resampling the blur every frame.
+    const backdrop = new OffscreenCanvas(1280,room.height+224);
+    const ctx = backdrop.getContext('2d');
+    ctx.filter = 'blur(1.15px)';
+    ctx.drawImage(room,0,0);
+    ctx.filter = 'none';
+    ctx.clearRect(0,room.height,backdrop.width,224);
+    ctx.translate(0,room.height);
+    ctx.font = 'bold 154px Arial, sans-serif';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 19;
+    ctx.textAlign = 'right';
+    ctx.strokeStyle = 'rgba(0,0,0,.68)';
+    ctx.fillStyle = '#f9f8f6';
+    ctx.strokeText('@grankovsky',1180,124);
+    ctx.fillText('@grankovsky',1180,124);
+    const size = [backdrop.width,backdrop.height];
+    const texture = device.createTexture({label:'Dialogue room',size,format:'rgba8unorm',
+      usage:TEXTURE_BINDING|COPY_DST|RENDER_ATTACHMENT});
+    queue.copyExternalImageToTexture({source:backdrop},{texture,premultipliedAlpha:true},size);
+    byBinding[11] = texture.createView();
+    room.close();
+  }
+  const screenResources = byBinding.slice(0,12);
+  if (webcamFlag) screenResources[17] = {buffer:webcamFlag};
+  const screenBindings = bind(screenLayout, ...screenResources);
 
   // Passes
   const opaque = [], tears = [];
@@ -341,6 +416,43 @@ async function createRenderer(device) {
     drawParts(pass, shadows);
     groom?.shadow(pass);
   };
+  // Separate the opaque blockers from the translucent fringe. Keep the
+  // regular shadow map for the room and the groom's own self-shadowing.
+  function faceShadows(encoder, active) {
+    if (!active) {
+      if (faceBindings) {
+        faceDepth.destroy();
+        opacity.destroy();
+        faceBindings = faceDepth = opacity = null;
+        faceResources[12] = faceResources[13] = null;
+      }
+      return;
+    }
+    if (!faceBindings) {
+      const surface = format => device.createTexture({size:[faceSize,faceSize],format,
+        usage:RENDER_ATTACHMENT | TEXTURE_BINDING});
+      faceDepth = surface('depth32float');
+      opacity = surface('r8unorm');
+      faceResources[12] = faceDepth.createView();
+      faceResources[13] = opacity.createView();
+      faceBindings = bind(sceneLayout,...faceResources);
+    }
+    const z = faceResources[12];
+    const depth = encoder.beginRenderPass({label:'Face blockers',colorAttachments:[],
+      depthStencilAttachment:depthAttachment(z,'store')});
+    depth.setBindGroup(0,shadowBindings);
+    depth.setPipeline(faceOpaque);
+    depth.setVertexBuffer(0,vertices);
+    depth.setIndexBuffer(indices,'uint32');
+    for (const part of opaque) depth.drawIndexed(part.count,1,part.first);
+    depth.end();
+    const coverage = encoder.beginRenderPass({label:'Fringe opacity',
+      colorAttachments:[{view:faceResources[13],loadOp:'clear',storeOp:'store'}],
+      depthStencilAttachment:{view:z,depthReadOnly:true}});
+    coverage.setBindGroup(0,shadowBindings);
+    groom.coverage(coverage);
+    coverage.end();
+  }
   const drawScene = (pass, subjectOnly) => {
     pass.setBindGroup(0, sceneBindings);
     pass.setVertexBuffer(0, vertices);
@@ -352,6 +464,7 @@ async function createRenderer(device) {
       pass.setPipeline(background);
       pass.draw(3);
     }
+    if (faceBindings) pass.setBindGroup(0,faceBindings);
     drawParts(pass, opaque);
     // The studio lid shadow must stay behind the lashes. Blending it
     // over a hair would restore the scattered light under the strand.
@@ -414,7 +527,7 @@ async function createRenderer(device) {
   const cueFrame = opening ? new Float32Array(uniforms.length) : null;
   const skinPose = groom && new Float32Array(memory.buffer, avatar_buffer(VERTICES), avatar_buffer_len(VERTICES) / 4);
   const cutPose = groom && new Float32Array(memory.buffer, avatar_buffer(GROOM), avatar_buffer_len(GROOM) / 4);
-  let lens;
+  let lens, drawFineHair;
   let motion;
   if (groom) {
     try {
@@ -428,19 +541,71 @@ async function createRenderer(device) {
     try {
       const { createLens, depthSource } = await import('./lens.js');
       sources.lens = depthSource(SAMPLES) + sources.lens;
-      lens = await createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input,samples:SAMPLES});
+      if (document.documentElement.hasAttribute('data-performance')) {
+        // The fine facial hair and lashes share the groom's depth of
+        // field layer. Group consecutive roots by ribbon resolution.
+        const roots = new Float32Array(memory.buffer, avatar_buffer(ROOTS), avatar_buffer_len(ROOTS)/4);
+        const batches = [];
+        for (let first=0; first<strandCount;) {
+          const kind = roots[36*first+3];
+          let end = first+1;
+          while (end<strandCount && roots[36*end+3]===kind) end++;
+          if (kind===0 || kind===2) batches.push([kind===2 ? 34 : 14,end-first,0,first]);
+          first = end;
+        }
+        const lashStart = batches.find(([n]) => n === 34)?.[3] ?? 0;
+        const fibres = await pipeline({ ...scene, file:'hair', entry:'fs_fine',
+          primitive:{topology:'triangle-strip'}, constants:{STUDIO:1,LENS_FIBRE:1,LASH_START:lashStart},
+          depthStencil:{...depthStencil,depthWriteEnabled:false},
+          targets:[HDR,groom.guideFormat].map(format=>({format,blend:{color:over,alpha:over}})) });
+        drawFineHair = pass => {
+          if (faceBindings) pass.setBindGroup(0,faceBindings);
+          pass.setPipeline(fibres);
+          for (const batch of batches) pass.draw(...batch);
+          if (faceBindings) pass.setBindGroup(0,sceneBindings);
+        };
+      }
+      lens = await createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input,samples:SAMPLES,dialogue});
     } catch (error) {
       console.warn('Depth of field unavailable',error);
     }
     document.documentElement.toggleAttribute('data-lens',!!lens);
   }
   for (const worker of workers.splice(0)) worker.terminate();
-  let posed = false;
-  const draw = (plate = null, now = performance.now(), hold = false) => {
+  let posed = false, previousMacroTime;
+  const draw = (plate = null, now = performance.now(), hold = false, supersample = 1) => {
     const refresh = !hold || !posed;
     if (!plate && (canvas.width !== width || canvas.height !== height)) resize();
-    const focus = !!lens && !plate && lensSettings.mode !== 'off' && Math.max(width,height) > 1;
-    lens?.prepare(focus ? lensSettings.aperture : 0,now);
+    const simulate = !!webcam && !plate;
+    if (webcamFlag && simulate !== webcamActive) {
+      webcamActive = simulate;
+      queue.writeBuffer(webcamFlag,0,new Uint32Array([Number(simulate)]));
+    }
+    const dof = lensSettings.mode !== 'off';
+    const focus = !!lens && !plate && (dof || simulate) && Math.max(width,height) > 1;
+    if (movement.macro && !plate) {
+      uniforms[35] = movement.macro.time;
+      if (movement.macro.warning) {
+        uniforms[106] = Math.min(1,2.5*guide[15]);
+        uniforms[107] = Math.min(1,Math.max(0,(guide[37]+guide[38])*.59-.16));
+      }
+      uniforms[95] = movement.macro.warning ? -3 : movement.macro.wide ? -2 : -1; // directed lighting, frame.sh[7].w
+      opening = false;
+    }
+    if (groom && refresh) {
+      // Rebase hanging hair on a cut or seek, avoiding a whip from an
+      // unrelated pose. A regular pause retains the solver state.
+      const time = movement.macro?.time;
+      if (time !== undefined || previousMacroTime !== undefined) {
+        const dt = time-previousMacroTime;
+        cutPose[16] = dt >= 0 && dt < .25 ? dt : -1;
+      }
+      previousMacroTime = time;
+    }
+    // At infinite f-number the circle of confusion is zero. Keep the
+    // subject and hair layers available for webcam filtering with DOF off.
+    const stop = dof ? movement.macro?.apertureScale(movement.macro.time) ?? 1 : Infinity;
+    lens?.prepare(focus ? lensSettings.aperture*stop : 0,now,plate ? undefined : macroFocus,supersample);
     if (groom) uniforms[99] = 1;
     // Keep the original WASM lights intact for playback and stills.
     if (opening && !plate) {
@@ -462,7 +627,8 @@ async function createRenderer(device) {
     const encoder = device.createCommandEncoder();
     if (refresh) poseFibres?.(encoder);
     groom?.light(encoder);
-    const moving = motion?.prepare(encoder, plate, drawScreen);
+    if (faceSize) faceShadows(encoder, !!movement.macro && !plate);
+    const moving = motion?.prepare(encoder, plate, drawScreen, !!movement.macro, supersample, simulate);
     for (let i = 0; i < passes.length; i++) {
       let render = passes[i][1];
       if (i === passes.length - 1) {
@@ -470,7 +636,7 @@ async function createRenderer(device) {
           // Save the unobstructed face and its depth before the groom
           // can reuse the MSAA depth buffer. Blur both layers separately.
           lens.body(encoder,drawScreen,postInputs,!!moving);
-          groom.renderLayer(encoder, sceneBindings, vertices, indices, opaque);
+          groom.renderLayer(encoder, sceneBindings, vertices, indices, opaque, dof && movement.macro ? drawFineHair : undefined);
           render = lens.render(encoder,drawScreen,!!moving,groom.lensInputs);
         } else {
           groom?.composite(encoder, compositeTargets, screenBindings);
@@ -485,6 +651,8 @@ async function createRenderer(device) {
     if (plate) encoder.copyTextureToBuffer({ texture: plate.texture }, plate.destination, [width, height]);
     commands[0] = encoder.finish();
     queue.submit(commands);
+    // Copy before the browser presents and releases this WebGPU texture.
+    if (simulate) webcam.present(now,uniforms,hold,movement.macro);
   };
   if (groom) draw.hairTiming = groom.timing;
   if (groom) draw.capture = async () => {
@@ -567,11 +735,11 @@ export let guide; // buffer kind 7: leads his head and face
 export const beforeFrame = new Set(); // functions to call before each update with its time, such as one that writes the guide
 export const afterFrame = new Set(); // notified when the GPU finishes a submitted frame
 // A paused scrub can request a single new sample without restarting either clock.
-export const movement = { paused: false, sample: false };
+export const movement = { paused: false, sample: false, macro: null };
 let last = 0;
 let capturing = false;
 export async function renderPortrait() {
-  if (capturing || !draw?.capture || input[12]) throw Error('Stop playback before capturing Portrait F');
+  if (capturing || !draw?.capture || input[12] || movement.macro) throw Error('Stop playback before capturing Portrait F');
   capturing = true;
   try {
     return await draw.capture();
@@ -580,7 +748,7 @@ export async function renderPortrait() {
   }
 }
 
-export function frame(now) {
+export function frame(now, supersample = 1) {
   if (capturing) return;
   const elapsed = studio && !last ? 1000 / 60 : Math.max(1, now - last);
   last = now;
@@ -603,12 +771,15 @@ export function frame(now) {
   if (canvas.width !== input[0]) canvas.width = input[0];
   if (canvas.height !== input[1]) canvas.height = input[1];
   for (const prepare of beforeFrame) prepare(now);
+  const macro = movement.macro;
+  if (track) track[3] = 0;
+  macroFocus = macro?.sample(macro.time, input, track, guide);
   const hold = movement.paused && !movement.sample;
   if (hold) {
     core.avatar_reframe();
   } else {
     const dt = movement.paused ? 0 : elapsed / 1000;
-    if (idleSampler && input[9] === 3 && input[12] < 1) {
+    if (!macro && idleSampler && input[9] === 3 && input[12] < 1) {
       idleTime += Math.min(dt, .1);
       idleSampler(idleTime, guide, input, !pointers.size);
     }
@@ -616,7 +787,7 @@ export function frame(now) {
     movement.sample = false;
   }
   const start = performance.now();
-  draw(null,now,hold);
+  draw(null,now,hold,supersample);
   if (!adaptive || measuring || ++frames % 8) return;
   measuring = true;
   submitted = start;
@@ -654,8 +825,11 @@ const spread = () => {
   const [a, b] = pointers.values();
   return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 };
-const zoomBy = factor => { goal.zoom = Math.min(4, Math.max(studio ? .91 : .7, goal.zoom * factor)); };
+const zoomBy = factor => {
+  if (!movement.macro) goal.zoom = Math.min(4, Math.max(studio ? .91 : .7, goal.zoom * factor));
+};
 canvas.onpointerdown = event => {
+  if (movement.macro) return;
   canvas.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, event);
   if (studio) { if (input) input[7] = 0; return; }
@@ -664,7 +838,7 @@ canvas.onpointerdown = event => {
   goal.pitch = view.pitch;
 };
 canvas.onpointermove = event => {
-  if (!input) return;
+  if (!input || movement.macro) return;
   input[5] = event.clientX / canvas.clientWidth * 2 - 1;
   input[6] = 1 - event.clientY / canvas.clientHeight * 2;
   input[7] = Number(!studio || (event.pointerType === 'mouse' && !event.buttons));
@@ -762,6 +936,7 @@ async function boot() {
     idleSampler = await idleReady;
     if (idleSampler instanceof Error) throw idleSampler;
     input[9] = 3;
+    if (avatar_buffer_len(10)) track = new Float32Array(memory.buffer, avatar_buffer(10), avatar_buffer_len(10)/4);
   }
   guide = new Float32Array(memory.buffer, avatar_buffer(GUIDE), avatar_buffer_len(GUIDE) / 4);
   return exports;

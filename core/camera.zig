@@ -65,7 +65,6 @@ pub const Affine = struct {
     }
 };
 
-const near = 300;
 const far = 3000;
 /// Orbit turns around this point and zoom keeps it in place on screen: the middle of the face, inside the head.
 const pivot = Vec{ 0, -30, -50 };
@@ -97,7 +96,13 @@ pub const Shot = struct {
     /// 0 = orbit, 1..5 = reference view (4 = profile, 5 = back).
     camera: u32,
     performance: bool = false,
+    wide_light: bool = false,
+    desk_light: bool = false,
     focus: Vec = pivot,
+    // At positive distance, put focus on the optical axis instead of
+    // preserving the orbit's off-centre film gate.
+    distance: f32 = 0,
+    roll: f32 = 0,
 };
 
 /// Fills the camera part of the frame and returns the view. The picture height always covers the reference picture height.
@@ -110,17 +115,27 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const rest = if (take) Affine.euler(v[0], v[1], v[2]).carrying(@splat(0), v[3..6].*) else referenceView(if (orbit) 0 else @min(shot.camera, fit.views.len) - 1);
     // Rotate around the original skull centre, even during the lean.
     const focus = shot.focus;
-    const view = if (orbit) Affine.euler(v[0] + shot.yaw, v[1] + shot.pitch, v[2]).carrying(focus, rest.apply(focus)) else rest;
+    const tracking = take and orbit and shot.distance > 0;
+    // The handheld close-up puts the lens about 160 mm from the face.
+    // Give the nose, brows and bangs room in front of the focus target.
+    const near: f32 = if (tracking) std.math.clamp(shot.distance - 100, 30, 300) else 300;
+    const view = if (tracking)
+        Affine.euler(shot.yaw, shot.pitch, shot.roll).carrying(focus, .{ 0, 0, -shot.distance })
+    else if (orbit)
+        Affine.euler(v[0] + shot.yaw, v[1] + shot.pitch, v[2]).carrying(focus, rest.apply(focus))
+    else
+        rest;
     const zoom = if (orbit) shot.zoom else 1;
 
     const sy: f32 = if (take) 3120.0 / 480.0 else fit.focal / (fit.image_size[1] / 2.0);
-    const sx = sy * shot.height / shot.width;
+    // Independently fit the horizontal gate to the outer eye corners.
+    const sx = sy * shot.height / shot.width * @as(f32, if (shot.desk_light) 1.027 else 1);
     const c = rest.apply(focus);
     // Only the moving take uses the off-centre 960 px film gate.
     const shift_y = if (take) 40.0 / 960.0 else @as(f32, if (orbit) 2 * lower else 0);
     // Shift the film gate, keeping the orbit pivot, focus depth and gaze fixed.
     const pan = if (orbit) 2 * zoom * shot.pan_y else 0;
-    const shift = [2]f32{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y + pan };
+    const shift: [2]f32 = if (tracking) @splat(0) else .{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y + pan };
     inline for (.{ view.x, view.y, view.z, view.t }, 0..) |axis, i| {
         frame.view_proj[4 * i ..][0..4].* = .{
             zoom * sx * axis[0] + shift[0] * axis[2],
@@ -138,7 +153,15 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const sunny = @min(@max((dot(normalize(eye - pivot), sun_dir) + 0.85) / 1.25, 0), 1);
     const t: Vec = @splat(sunny * sunny * (3 - 2 * sunny));
     frame.sun_color[0..3].* = sun_color + t * (sunny_color - sun_color);
-    if (types.studio) studioFlash(frame, flash);
+    if (types.studio) {
+        studioFlash(frame, if (shot.desk_light) desk_flash else if (shot.wide_light) wide_flash else flash);
+        if (shot.wide_light) frame.sun_color[0..3].* = .{ 1.71, 1.455, 1.174 };
+        if (shot.desk_light) frame.sun_color[0..3].* = .{ 1.905, 1.645, 1.457 };
+        // Restore the room on exit. The W components also drive the eyes,
+        // exposure meter and shot selection, so leave those intact.
+        const room = if (shot.desk_light) &desk_room else if (shot.wide_light) &wide_room else &sh;
+        for (&frame.sh, room) |*out, rgb| out[0..3].* = rgb;
+    }
     return view;
 }
 
@@ -146,6 +169,51 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
 // Least squares over 22000 patches of skin and clothes in the front photo. The sun's strength and tint are held down so that skin
 // and leather keep their own color when seen from the lit side; the gold of the rim is in the glints of skin.wgsl.
 pub const flash = Vec{ 62.05398, 456.77895, 2275.67963 };
+// High warm key, just left of centre. Aim the shadow almost straight
+// down the philtrum and keep the original studio distance meter.
+const wide_flash = scale(normalize(.{ -0.29, 1.32, 1 }), 2380);
+
+// Broad sources in the same irradiance basis as sh_light in lighting.wgsl
+// and sideLight in avatar.js. Evaluate once at compile time.
+fn bounce(direction: Vec) [9]f32 {
+    const n = normalize(direction);
+    const x = n[0];
+    const y = n[1];
+    const z = n[2];
+    const q: f32 = 0.38;
+    return .{
+        0.15 + q / 3,            0.46 * y,      0.46 * z,                0.46 * x,
+        2 * q * x * y,           2 * q * y * z, q * (3 * z * z - 1) / 6, 2 * q * x * z,
+        q * (x * x - y * y) / 2,
+    };
+}
+
+// Near-axis desk bounce and a warm return from the ceiling on the left.
+// The window key stays fixed in the room as the actor leans towards us.
+const desk_flash = scale(normalize(.{ -0.053, 0.795, 1 }), 2280);
+const desk_room = blk: {
+    const panel = bounce(.{ -0.36, -0.32, 0.97 });
+    const ceiling = bounce(.{ -0.54, 0.72, 0.36 });
+    var room: [9][3]f32 = undefined;
+    for (&room, panel, ceiling) |*rgb, a, b| {
+        rgb.* = scale(.{ 0.59, 0.545, 0.545 }, a) + scale(.{ 0.526, 0.446, 0.346 }, b);
+    }
+    room[0] = @as(Vec, room[0]) + Vec{ 0.334, 0.279, 0.255 };
+    break :blk room;
+};
+
+const wide_room = blk: {
+    // Raking cool fill reaches the near jaw without flattening the nose
+    // shadow. Warmer light returns from the opposite wall.
+    const window = bounce(.{ -1, -0.28, -0.48 });
+    const wall = bounce(.{ 1, 0.23, 0.09 });
+    var room: [9][3]f32 = undefined;
+    for (&room, window, wall) |*rgb, a, b| {
+        rgb.* = scale(.{ 0.94, 1.215, 1.35 }, a) + scale(.{ 0.75, 0.54, 0.30 }, b);
+    }
+    room[0] = @as(Vec, room[0]) + Vec{ 0.117, 0.111, 0.115 };
+    break :blk room;
+};
 const sun_azimuth = -150.0;
 const sun_elevation = 6.0;
 pub const sun_dir: Vec = if (types.studio) normalize(flash) else blk: {
@@ -168,7 +236,7 @@ const sh = if (types.studio) [9][3]f32{
     .{ 0.065, 0.038, 0.024 }, .{ 0.111, 0.090, 0.085 }, .{ 0.067, 0.054, 0.026 },
 };
 
-/// Keep the p000 flash and its shadow volume fixed on the studio stage.
+/// Keep the flash and its shadow volume fixed on the studio stage.
 fn studioFlash(frame: *types.Frame, at: Vec) void {
     const direction = normalize(at);
     const right = normalize(cross(.{ 0, 1, 0 }, direction));

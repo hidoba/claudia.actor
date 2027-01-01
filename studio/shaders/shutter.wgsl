@@ -8,6 +8,15 @@ struct Shutter {
 }
 @group(1) @binding(2) var vectors: texture_2d<f32>;
 @group(1) @binding(3) var<uniform> shutter: Shutter;
+@group(0) @binding(17) var<uniform> webcam_enabled: u32;
+
+// Keep taps roughly a pixel apart over the longer simulated exposure.
+fn shutter_pairs(span: f32) -> i32 {
+  if (webcam_enabled != 0u) {
+    return clamp(i32(ceil(.5*min(shutter.limit,span))),3,10);
+  }
+  return select(2,4,span>5.);
+}
 
 fn shutter_flow(p: vec4f) -> vec2f {
   let at = vec2i(p.xy);
@@ -35,7 +44,7 @@ fn shutter_light(p: vec4f) -> vec3f {
     var sum = light;
     // A centred exposure avoids audio/visual lag. No colour history,
     // so a blink or jump in time cannot leave a previous frame behind.
-    let pairs = select(2,4,span>5.);
+    let pairs = shutter_pairs(span);
     for(var i=1;i<=pairs;i++) {
       let tap = vec2i(round(delta*(f32(i)/f32(2*pairs))));
       sum += light_at(clamp(at+tap,vec2i(0),extent)).rgb + light_at(clamp(at-tap,vec2i(0),extent)).rgb;

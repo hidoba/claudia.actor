@@ -16,9 +16,11 @@ Use a WebGPU browser with hardware acceleration enabled. The loading bar shows t
 | --- | --- |
 | Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Watch the reflections move across the eyes. |
 | Hold the right mouse button and drag up or down | Move the portrait vertically while keeping the same angle and zoom. |
-| Select **Pause** or **Resume** | Freeze the idle movement, including gaze and hair, and continue from that pose. Orbit, zoom and pan still work while paused. |
-| Select **Play v10** | A ten-second performance plays with synchronized audio. Pause or scrub to inspect a pose from another angle. |
-| Select the return arrow | Claudia blends back into the six-take idle loop. The camera stays where you left it. |
+| Select **Controls → Pause idle** | Pause Claudia’s idle animation. You can still orbit, zoom and pan. |
+| **Welcome to my page** | Claudia idles until you press **Play** for “Let me bypass all your permissions”. |
+| Select **My room** in the [optional local preview](studio/README.md#optional-local-dialogue) | “I was trying to warn” starts immediately. Drag to orbit during playback or pause to inspect a pose. |
+| Select the return arrow | Welcome blends back to idle. My room stops on its first frame. |
+| Select **Controls → Simulate webcam** | Soften skin detail, smooth motion blur and add local VP8 compression. This starts off. |
 | Open **Controls** | Set the aperture and strand count, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
 
 ## Run it locally
@@ -41,7 +43,7 @@ Open **[localhost:8000](http://localhost:8000/)**. WebGPU needs a secure context
 | `zig build -Dclaudia` | `zig-out/claudia` | Lightweight portrait without scalp hair |
 | `zig build` | `zig-out/web` | The original super-real demo |
 
-**Hair strands** defaults to **100%** on every device. The portrait starts with all 99,186 strands. If performance stays below 15 FPS, it steps down to 75%, 50% and finally 30%, stopping when the frame rate recovers. Choose a percentage or [start at 75%](https://claudia.actor/?strands=75) to lock the strand count. **Hair resolution** controls the hair layer separately. At 30% strands, **Auto** can lower that layer to 40% and then 30% resolution if performance still falls below 15 FPS. The face stays at display resolution.
+The live player starts at **100%** hair density. If playback stays below 15 FPS, it reduces density one step at a time to 75%, 50% and finally 30%. Select **Controls → Hair strands** or use a query such as `?strands=75` to change it. **Hair resolution** controls the hair layer separately. At 30% strands, **Auto** can lower that layer to 40% and then 30% resolution if performance still falls below 15 FPS. The face stays at display resolution.
 
 ## How the portrait moves
 

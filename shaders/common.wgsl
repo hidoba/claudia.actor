@@ -11,7 +11,7 @@ struct Frame {
   viewport: vec4f,        // width, height, 1/width, 1/height
   eye: array<vec4f, 2>,   // viewer's left then right: center in mm, w = radius
   gaze: array<vec4f, 2>,  // unit gaze direction, w = pupil radius in mm
-  sh: array<vec4f, 9>,    // ambient rgb; w of 0,1 = closure, 2,3 = studio blink, 4,5 = look up, 6 = reference flash distance squared in mm², 7 = portrait / matte, 8 = studio hair visible
+  sh: array<vec4f, 9>,    // ambient rgb; w of 0,1 = closure, 2,3 = studio blink, 4,5 = look up, 6 = reference flash distance squared in mm², 7 = wide (-2) / macro (-1) / live (0) / portrait / matte, 8 = studio hair visible
   params: vec4f,          // x = exposure, y = pixels per mm at the face, z = how far the upper lip is raised, w = gap between the lips; in mm, less when they are pushed forward
   smile: vec4f,          // left and right lift, lip tuck and cheek compression
   eye_smile: vec4f,      // cheek lift xy, lid tightening zw, viewer's left first
@@ -43,9 +43,12 @@ fn key_at(pos: vec3f) -> IncidentLight {
   if (frame.sh[6].w <= 0.) { return IncidentLight(frame.sun_dir.xyz, 1.); }
   return incident(frame.sun_dir.xyz * frame.sun_dir.w - pos, frame.sh[6].w);
 }
-// The small near-axis lamp in the Unreal set, metered at 0.82 m.
+// Move the small studio lamp to the near cheek side for Wide only.
+// Skin and corneal reflections use the same position and 0.82 m meter.
 fn catch_at(pos: vec3f) -> IncidentLight {
-  return incident(vec3f(38.131,113.325,751.316) - pos, 820. * 820.);
+  if (STUDIO && frame.sh[7].w < -2.5) { return incident(vec3f(-305.,45.,825.) - pos, 820.*820.); }
+  let lamp = select(vec3f(38.131,113.325,751.316),vec3f(-1050.,-37.,-114.),STUDIO && frame.sh[7].w < -1.5);
+  return incident(lamp - pos, 820. * 820.);
 }
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var shadow_samp: sampler_comparison;
@@ -57,3 +60,21 @@ fn catch_at(pos: vec3f) -> IncidentLight {
 @group(0) @binding(8) var clothes_albedo: texture_2d<f32>;
 @group(0) @binding(9) var clothes_detail: texture_2d<f32>;
 @group(0) @binding(10) var eye_tex: texture_2d<f32>; // irises and whites
+@group(0) @binding(12) var face_depth: texture_depth_2d;
+@group(0) @binding(13) var fringe_opacity: texture_2d<f32>;
+@group(0) @binding(14) var face_samples: sampler;
+
+// Follow the midpoint of the eyes in the portrait and tighten the light
+// crop around the near eye during the macro arc. Keep the lamp and its
+// depth range fixed. The same transform drives blockers and receivers.
+fn eye_crop() -> f32 {
+  if (frame.sh[7].w < -1.5) { return 0.; }
+  let t = frame.camera.w;
+  return smoothstep(5.4,6.42,t)*(1.-smoothstep(9.32,10.52,t));
+}
+fn face_scale() -> f32 { return 2.+5.*eye_crop(); }
+fn face_clip(pos: vec3f) -> vec4f {
+  let center = mix(frame.eye[0].xyz,frame.eye[1].xyz,.5+.5*eye_crop());
+  let p = frame.sun_view_proj * vec4f(pos-center,0.);
+  return vec4f(face_scale()*p.xy,(frame.sun_view_proj * vec4f(pos,1.)).z,1.);
+}

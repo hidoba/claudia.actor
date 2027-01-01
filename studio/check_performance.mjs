@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { idleSampler } from './idle.js';
 import { autofocus, focusTarget, lensPyramid, optics } from './lens.js';
+import { webcamSize } from './stream.js';
 import { readFile } from 'node:fs/promises';
 
 const { instance } = await WebAssembly.instantiate(await readFile(process.argv[2]));
@@ -439,6 +440,17 @@ console.log('Six expression takes passed',count,'frames. Maximum seam in mm',sea
 assert.deepEqual(lensPyramid(1919,1079,26.975),{w:959,h:539,levels:4});
 assert.deepEqual(lensPyramid(320,160,4),{w:160,h:80,levels:2});
 assert.deepEqual(lensPyramid(1,1,.025),{w:1,h:1,levels:1});
+
+assert.deepEqual(lensPyramid(3240,5760,96),{w:1620,h:2880,levels:5});
+// VP8 uses even coded dimensions. Fit both portrait and landscape gates
+// without forcing the welcome camera into the room's 16:9 crop.
+assert.deepEqual(webcamSize(1920,1080),{width:1280,height:720});
+assert.deepEqual(webcamSize(540,960),{width:720,height:1280});
+for (const [w,h] of [[393,852],[1280,840],[720,960],[1708,960],[991,991]]) {
+  const {width,height} = webcamSize(w,h);
+  assert.ok(width%2===0 && height%2===0 && width<=1280 && height<=1280);
+  assert.ok(Math.abs(width/height-w/h)<.005);
+}
 
 // Resolve the iris in the posed camera, including both profile directions.
 function lensPose(index, yaw) {

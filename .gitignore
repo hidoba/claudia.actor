@@ -19,3 +19,6 @@ __pycache__/
 *.pem
 *.key
 .wrangler/
+
+# Optional local sequence data and media
+/studio/local-room/

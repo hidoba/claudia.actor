@@ -97,6 +97,8 @@ const LiveBase = struct {
     arms: ArmKey,
     mouth: [5]f32 = @splat(0),
     tracked: bool = false,
+    handheld: bool = false,
+    desk: bool = false,
     compression: f32 = 0,
     lip_release: f32 = 0,
     corners: [4]f32 = @splat(0),
@@ -296,6 +298,26 @@ const FoldDriver = struct {
 const corner_start = fold_start + 4;
 const recorded_smile = corner_start + 5;
 const corner_edge = corner_start + 6;
+const wide_tuck = corner_edge + 1;
+
+// On the restrained bite the chin doesn't travel as far as in the
+// original grin. Support the lower lip and ease the ridge beneath it
+// without moving the lip seam, inner rim or dental arch.
+fn addWideTuck(temp: Allocator, skin: types.Part, shapes: *std.ArrayList(types.Morph)) !void {
+    const chin = try temp.alloc([3]f32, skin.vertices.len);
+    for (skin.vertices, skin.statics, chin) |v, st, *d| {
+        d.* = @splat(0);
+        const x = v.pos[0] - 0.8;
+        const y = -v.pos[1];
+        if (st.uv[1] < 0.59 or @abs(x) > 37 or y < 70 or y > 114) continue;
+        const front = FoldDriver.smooth((v.pos[2] + 1) / 6) * FoldDriver.smooth((y - 70) / 6);
+        const rim = oval(x, y - 76.5, 15, 3.9);
+        const crease = oval(x, y - 83.8, 12, 4.5);
+        const pad = oval(x, y - 94, 19, 8);
+        d.* = camera.scale(.{ 0, -0.75 * rim + 0.54 * crease, 1.04 * rim - 1.86 * crease + 0.66 * pad }, front);
+    }
+    try shapes.append(temp, .{ .channel = @fromBackingInt(wide_tuck), .first = 0, .delta = chin });
+}
 
 fn addCornerShapes(temp: Allocator, skin: types.Part, shapes: *std.ArrayList(types.Morph)) !void {
     for (0..2) |side| {
@@ -356,7 +378,7 @@ const OpenDriver = struct {
 
     fn drive(self: *const OpenDriver, pose: *deform.Pose) void {
         var gap: f32 = 0;
-        for (self.gap, pose.weights[0..rank + 5]) |d, w| gap += d * w;
+        for (self.gap, pose.weights[0 .. rank + 5]) |d, w| gap += d * w;
         pose.weights[corner_edge] = FoldDriver.smooth((gap - 1) / 6);
     }
 };
@@ -626,6 +648,7 @@ pub const Take = struct {
                 try @import("root").straightenCorners(edge);
                 open = .init(shapes.items);
                 try shapes.append(temp, .{ .channel = @fromBackingInt(corner_edge), .first = 0, .delta = edge });
+                try addWideTuck(temp, part.*, &shapes);
             }
             part.morphs = shapes.items;
         }
@@ -666,6 +689,8 @@ pub const Take = struct {
             base.lip_release = base.compression * std.math.clamp(d[48], 0, 1);
             base.corners = d[49..53].*;
             base.tracked = true;
+            base.handheld = d[2] > 1.5;
+            base.desk = d[2] > 2.5;
             return base;
         }
         const frame = @as(f32, @floatCast(@mod(seconds, 10.0))) * 18;
@@ -715,6 +740,9 @@ pub const Take = struct {
                 face.weights[rank + 8] = base_pose.lip_release;
                 face.weights[corner_start..][0..4].* = base_pose.corners;
                 face.weights[corner_start + 4] = cornerContact(base_pose);
+                if (base_pose.handheld) {
+                    face.weights[wide_tuck] = FoldDriver.smooth(face.weights[rank + 5] / 0.63);
+                }
             }
             self.folds.drive(&face, live, null, 0);
             self.open.drive(&face);
@@ -722,6 +750,22 @@ pub const Take = struct {
             self.skinNeck(idle, vertices);
             self.motion.apply(idle[0], base_pose.arms, vertices);
             self.motion.raiseShoulders(idle[0], base_pose.elevation, 1, vertices);
+            if (base_pose.desk) {
+                // Concentrate the brow lift towards the glabella, while
+                // the outer arch settles back towards the orbital rim.
+                const head = idle[3];
+                for (vertices[0..24414]) |*v| {
+                    const p = head.unrotate(@as(Vec, v.pos) - head.t);
+                    if (p[1] < 6 or p[1] > 47 or p[2] < -19) continue;
+                    const x = @abs(p[0]);
+                    const lift = live.weights[@backingInt(if (p[0] < 0) types.Channel.inner_brow_raiser_r else types.Channel.inner_brow_raiser_l)];
+                    const band = FoldDriver.smooth((p[1] - 6) / 11) * FoldDriver.smooth((47 - p[1]) / 19) * FoldDriver.smooth((p[2] + 19) / 12);
+                    const pull = oval(x - 15, p[1] - 22, 10, 23);
+                    const bend = 1.14 * pull - 2.29 * oval(x - 33, p[1] - 23, 12, 21);
+                    const inward = if (p[0] < 0) @as(f32, 1) else -1;
+                    v.pos = @as(Vec, v.pos) + head.rotate(camera.scale(.{ inward * 1.00 * pull, bend, 0.44 * pull }, band * lift));
+                }
+            }
             self.hair = live.head;
             return;
         }

@@ -4,10 +4,11 @@ struct Cloth {
   @location(0) pos: vec3f,
   @location(1) normal: vec3f,
   @location(2) weave: vec3f,
+  @location(3) desk: vec3f,
 }
 
-@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) aux: vec2f) -> Cloth {
-  return Cloth(frame.view_proj * vec4f(p,1.), p, n, vec3f(uv,aux.y));
+@vertex fn vs(@builtin(vertex_index) vertex:u32, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) aux: vec2f) -> Cloth {
+  return Cloth(frame.view_proj * vec4f(p,1.), p, n, vec3f(uv,aux.y), desk_exposure(vertex).rgb);
 }
 
 fn cotton(in: Cloth) -> SceneOut {
@@ -20,10 +21,20 @@ fn cotton(in: Cloth) -> SceneOut {
   let strap = smoothstep(56.,68.,abs(in.weave.x));
   let rib = mix(cos(3.62*in.weave.x), sin(2.95*in.weave.y+.41*abs(in.weave.x)), strap);
   let hem = 1.+mix(.026,.11,strap)*edge*rib;
-  let color = hem * mix(vec3f(.616,.747,.912),vec3f(.75,.81,.875),edge) * (1.+.095*relief);
+  let dye = select(mix(vec3f(.616,.747,.912),vec3f(.75,.81,.875),edge),
+                   mix(vec3f(.76,.43,.36),vec3f(.018,.012,.014),edge),frame.sh[7].w == -2.);
+  let color = hem * dye * (1.+.095*relief);
   let lamp = key_at(in.pos);
   let key = lamp.gain * sun_shadow(in.pos,ng) * saturate(.28+.72*dot(ng,lamp.direction));
-  let light = ambient(ng) + key * frame.sun_color.rgb;
+  var light = ambient(ng) + key * frame.sun_color.rgb;
+  if (frame.sh[7].w < -2.5) {
+    let lean = smoothstep(-8.,74.,frame.eye[0].z);
+    let window = 1.-smoothstep(-105.,90.,in.pos.x);
+    let visible = desk_shadow(in.pos,ng);
+    let bulb = lamp.gain*saturate(.17+.83*dot(ng,lamp.direction));
+    light = (ambient(ng)*.86 + visible*bulb*frame.sun_color.rgb) *
+      vec3f(.5,.4,.32)*(.76+.354*window+.137*lean)*in.desk;
+  }
   let shoulder = smoothstep(-240.,-139.,in.pos.y);
   let indirect = vec3f(.994,.893,.807) * (1.-.59*shoulder);
   return SceneOut(vec4f(color*light*select(vec3f(1.),indirect,frame.sh[7].w > .5),1.),vec4f(0.));

@@ -50,7 +50,9 @@ const Avatar = struct {
     groom: if (types.studio) @import("root").GroomPose else void,
     hair: Hair,
     gpu_fibres: bool,
-    head_position: camera.Vec,
+    head: camera.Affine,
+    // Buffer 10. Skull-space aim (mm), lens distance (mm), roll (rad).
+    track: [5]f32,
     /// The hair grows on the first skin part, which leads the vertex stream.
     skin_len: usize,
     skin_end: usize, // includes the neck and shoulders
@@ -116,13 +118,15 @@ const Avatar = struct {
         if (types.studio) self.groom = .{};
         self.gpu_fibres = false;
         self.input = .{};
+        self.track = @splat(0);
         self.frame = std.mem.zeroes(types.Frame);
         camera.light(&self.frame, self.vertices[0..vertex_count]);
         self.update(0);
     }
 
-    fn placeCamera(self: *Avatar, stage: bool, exposing: bool) camera.Affine {
+    fn placeCamera(self: *Avatar, stage: bool, exposing: bool, head: camera.Affine) camera.Affine {
         const in = &self.input;
+        const tracking = has_take and stage and in.freeze == 3 and in.playback == 0 and self.track[3] > 0;
         return camera.place(&self.frame, .{
             .width = in.width,
             .height = in.height,
@@ -132,7 +136,11 @@ const Avatar = struct {
             .pan_y = if (types.studio and !exposing) in.pan_y else 0,
             .camera = @trunc(in.camera),
             .performance = stage,
-            .focus = if (has_take and stage) self.take.opening[3].apply(.{ 0, -30, -75 }) else .{ 0, -30, -50 },
+            .desk_light = has_take and tracking and self.rig.guide.idle_detail[2] > 2.5,
+            .wide_light = has_take and tracking and self.rig.guide.idle_detail[2] > 1.5,
+            .focus = if (tracking) head.apply(self.track[0..3].*) else if (has_take and stage) self.take.opening[3].apply(.{ 0, -30, -75 }) else .{ 0, -30, -50 },
+            .distance = if (tracking) self.track[3] else 0,
+            .roll = self.track[4],
         });
     }
 
@@ -148,7 +156,7 @@ const Avatar = struct {
     }
 
     fn scaleAtHead(self: *Avatar, view: camera.Affine) void {
-        self.frame.params[1] *= view.t[2] / view.apply(self.head_position)[2];
+        self.frame.params[1] *= view.t[2] / view.apply(self.head.t)[2];
     }
 
     fn update(self: *Avatar, dt_seconds: f32) void {
@@ -163,14 +171,15 @@ const Avatar = struct {
         const portrait = types.studio and !playing and in.freeze == 1;
         const exposing = portrait and in.exposure >= 1 and in.exposure <= 15;
         const stage = has_take and in.camera == 0 and !exposing;
-        const view = self.placeCamera(stage, exposing);
         const samples = in.samples[0..@min(@as(usize, @trunc(@max(in.sample_count, 0))), max_samples)];
         in.sample_count = 0; // consumed, so a frame without new audio does not hear it again
         self.rig.mood = @trunc(std.math.clamp(in.mood, 0, 255));
         const idle = types.studio and !playing and in.freeze == 3;
         self.rig.idle = idle;
+        self.rig.directed_gaze = stage and idle and amount == 0 and self.track[3] > 0;
         self.rig.shoulders = if (stage) @splat(0) else @import("rig.zig").relaxed;
         const live_base = if (has_take) self.take.liveBase(stage, idle, self.rig.time + dt, &self.rig.guide) else {};
+        const view = self.placeCamera(stage, exposing, if (has_take) live_base.bones[3] else .{});
         const local_view = if (stage) view.after(live_base.bones[3]) else view;
         var pose: deform.Pose = if (playing)
             .{}
@@ -203,7 +212,7 @@ const Avatar = struct {
             const to_flash = camera.flash - self.take.opening[3].apply(centre);
             break :blk camera.dot(to_flash, to_flash);
         } else 0;
-        self.head_position = pose.head.t;
+        self.head = pose.head;
         if (stage) self.scaleAtHead(view);
         if (!self.gpu_fibres) self.hair.update(self.vertices[0..self.skin_len], self.strands);
         for (types.eye_center, self.rig.gaze, &frame.eye, &frame.gaze, frame.sh[0..2], [2][2]types.Channel{ .{ .eyes_closed_r, .lid_tightener_r }, .{ .eyes_closed_l, .lid_tightener_l } }, 0..) |center, gaze, *eye, *out, *sh, lids, i| {
@@ -265,6 +274,7 @@ const Avatar = struct {
             7 => std.mem.asBytes(&self.rig.guide),
             8 => if (types.studio) std.mem.asBytes(&self.groom.uniform) else &.{},
             9 => if (types.studio) @constCast(std.mem.sliceAsBytes(self.hair.strands)) else &.{},
+            10 => if (has_take) std.mem.asBytes(&self.track) else &.{},
             else => &.{},
         };
     }
@@ -307,7 +317,7 @@ export fn avatar_update(dt_seconds: f32) void {
 export fn avatar_reframe() void {
     if (has_take) {
         const stage = avatar.input.camera == 0;
-        const view = avatar.placeCamera(stage, false);
+        const view = avatar.placeCamera(stage, false, avatar.head);
         avatar.trackDepth(view);
         if (stage) avatar.scaleAtHead(view);
     }

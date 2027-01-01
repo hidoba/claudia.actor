@@ -5,9 +5,54 @@
 
 const SHADOW_TEXEL = 1.0 / 2048.0;
 
+// Compact smooth kernel. Its outer taps fade to zero as the footprint
+// crosses the light's texel grid. A gather covers a 2 by 2 square.
+fn shadow_weight(d: vec2f) -> vec2f {
+  let t = saturate(1.-d*d/16.);
+  return t*t*t;
+}
+
+fn face_visibility(clip: vec3f, n: vec3f, softness: f32) -> f32 {
+  let size = vec2f(textureDimensions(face_depth));
+  let uv = clip.xy*vec2f(.5,-.5)+.5;
+  let pixel = uv*size;
+  let base = floor(pixel-.5)-2.;
+  // Compare to the tangent plane at the receiver. This prevents the
+  // steep sides of the eye from shadowing themselves. The soft depth
+  // interval in mm lets a lid pass continuously over the cornea.
+  let light = (frame.sun_view_proj * vec4f(n,0.)).xy * vec2f(300.,-360.);
+  let cosine = saturate(dot(n,frame.sun_dir.xyz));
+  let slope = light*vec2f(600.,720.)/(face_scale()*size*max(.22,cosine));
+  // The animated lid sheet supplies contact occlusion at the wet edge.
+  // Roll off depth comparisons there to avoid shading the rim twice.
+  let bias = .14+.48*(1.-cosine);
+  let interval = mix(vec2f(-.12,.18),vec2f(-.04,1.35),softness)+bias;
+  var amount = 0.;
+  var norm = 0.;
+  for (var y=0;y<4;y++) {
+    let cy = base.y+2.*f32(y);
+    let dy = cy-pixel.y+vec2f(-.5,.5);
+    let wy = shadow_weight(dy);
+    for (var x=0;x<4;x++) {
+      let cx = base.x+2.*f32(x);
+      let dx = cx-pixel.x+vec2f(-.5,.5);
+      let wx = shadow_weight(dx);
+      let w = wx.xyyx * wy.yyxx;
+      let st = vec2f(cx,cy)/size;
+      let z = textureGather(face_depth,face_samples,st);
+      let gap = (clip.z-z)*1120. + dx.xyyx*slope.x + dy.yyxx*slope.y;
+      let visible = 1.-smoothstep(vec4f(interval.x),vec4f(interval.y),gap);
+      let opacity = textureGather(0,fringe_opacity,face_samples,st);
+      amount += dot(w,visible*(1.-opacity));
+      norm += dot(w,vec4f(1.));
+    }
+  }
+  return amount/norm;
+}
+
 // Lit fraction, 0..1. n is the geometric normal; it pushes the lookup off the surface to avoid self shadowing.
 // 5x5 tent from 9 bilinear comparisons (Castano, "Shadow Mapping Summary").
-fn sun_shadow(pos: vec3f, n: vec3f) -> f32 {
+fn stage_shadow(pos: vec3f, n: vec3f) -> f32 {
   let slope = 1.0 - saturate(dot(n, frame.sun_dir.xyz));
   let clip = frame.sun_view_proj * vec4f(pos + n * (0.35 + 0.9 * slope), 1.0);
   let st = (clip.xy * vec2f(0.5, -0.5) + 0.5) * 2048.0;
@@ -25,8 +70,78 @@ fn sun_shadow(pos: vec3f, n: vec3f) -> f32 {
   let row2 = w0.x * tap(o + vec2f(p0.x, p2.y), z) + 7.0 * tap(o + vec2f(p1.x, p2.y), z) + w2.x * tap(o + vec2f(p2.x, p2.y), z);
   return (w0.y * row0 + 7.0 * row1 + w2.y * row2) / 144.0;
 }
+fn shadow_at(pos: vec3f, n: vec3f, softness: f32) -> f32 {
+  if (STUDIO && frame.sh[7].w < 0.) {
+    let p = face_clip(pos);
+    let edge = max(abs(p.x),abs(p.y));
+    if (edge < .98) {
+      let light = face_visibility(p.xyz,n,softness);
+      if (edge < .87) { return light; }
+      return mix(light,stage_shadow(pos,n),smoothstep(.87,.98,edge));
+    }
+  }
+  return stage_shadow(pos,n);
+}
+fn sun_shadow(pos: vec3f, n: vec3f) -> f32 {
+  return shadow_at(pos,n,0.);
+}
 fn tap(uv: vec2f, z: f32) -> f32 {
   return textureSampleCompareLevel(shadow_map, shadow_samp, uv, z);
+}
+
+// Warning's residual illumination follows material points, even inside
+// an exposure. Each key occupies 35 rows in vertex index order. Loading
+// in the vertex pass also avoids filtered samples crossing atlas edges.
+@group(0) @binding(16) var light_track: texture_2d<f32>;
+fn desk_key(vertex:u32, key:i32) -> vec4f {
+  let row = 35*clamp(key,0,72) + i32(vertex >> 11u);
+  return textureLoad(light_track,vec2i(i32(vertex & 2047u),row),0);
+}
+fn desk_exposure(vertex:u32) -> vec4f {
+  if (!STUDIO || frame.sh[7].w >= -2.5) { return vec4f(1.,1.,1.,0.); }
+  let phase = clamp(frame.camera.w * 12.,0.,71.5);
+  let i = i32(phase);
+  let t = fract(phase);
+  let u = 1.-t;
+  // Cubic B-spline in log irradiance. Positive weights prevent
+  // overshoots, including on the dark side of the nose.
+  let a = u*u*u;
+  let b = 4.-6.*t*t+3.*t*t*t;
+  let c = 4.-6.*u*u+3.*u*u*u;
+  let d = t*t*t;
+  let term = (a*desk_key(vertex,i-1)+b*desk_key(vertex,i)
+             +c*desk_key(vertex,i+1)+d*desk_key(vertex,i+2))/6.;
+  return vec4f(exp2((255.*term.rgb-128.)/81.),.5*term.a);
+}
+
+// Disk key on the desk set. Near the head, retain the fine shadow map.
+// On the collar and shoulders a small blocker search sets the penumbra
+// in stage millimetres. Use the same fixed tap pattern at every exposure.
+fn desk_shadow(pos:vec3f, ng:vec3f) -> f32 {
+  let uvz = frame.sun_view_proj * vec4f(pos+ng*1.1,1.);
+  let uv = uvz.xy*vec2f(.5,-.5)+.5;
+  let unit = vec2f(1./600.,1./720.);
+  var gap = 0.;
+  var weight = 0.;
+  for (var k=0;k<12;k++) {
+    let a = 2.399963*f32(k);
+    let st = uv + vec2f(cos(a),sin(a))*unit*(7.*sqrt(.5+f32(k)));
+    let z = textureLoad(shadow_map,vec2i(st*2048.),0);
+    let d = clamp((uvz.z-z)*1120.,0.,245.);
+    let blocker = smoothstep(13.,47.,d);
+    gap += d*blocker;
+    weight += blocker;
+  }
+  let radius = clamp(.097*gap/(1.+weight),1.75,22.);
+  let slope = (frame.sun_view_proj*vec4f(ng,0.)).xy * vec2f(300.,-360.) / max(.44,dot(ng,frame.sun_dir.xyz));
+  var lighting = 0.;
+  for (var k=0;k<32;k++) {
+    let a = 2.399963*f32(k);
+    let offset = vec2f(cos(a),sin(a))*sqrt((.5+f32(k))/32.)*radius;
+    let receiver = uvz.z + (dot(offset,slope)-1.-.12*length(offset))/1120.;
+    lighting += tap(uv+offset*unit,receiver);
+  }
+  return lighting/32.;
 }
 
 // Sky and ground light. frame.sh is irradiance already convolved with the cosine lobe, divided by pi, with the basis
@@ -100,6 +215,14 @@ fn studio_wall(pixel: vec2f, direction: vec3f) -> vec3f {
       }
     }
     wall *= 1. - shadow * (.85/24.) * smoothstep(.53,.45,edge) * vec3f(.96,1.,1.07);
+  }
+  // The lens widens onto the darker studio after the extreme close-up.
+  if (frame.sh[7].w < 0.) {
+    let room = mix(vec3f(.012,.017,.016),vec3f(.078,.102,.097),smoothstep(-.27,.14,ray.y));
+    wall = mix(wall,room,smoothstep(9.3,10.95,frame.camera.w));
+  }
+  if (frame.sh[7].w < -1.5) {
+    wall = mix(vec3f(.012,.008,.006), vec3f(.079,.050,.034), smoothstep(-.4,.4,ray.y));
   }
   return wall;
 }

@@ -17,6 +17,7 @@ assert.ok(indices.every(i => i < count));
 assert.equal(indices.length % 3, 0);
 assert.ok(strands.length > 0);
 const hairCounts = [0, 0, 0];
+let noseHairs = 0, lipHairs = 0;
 for (let i = 3; i < strands.length; i += 32) {
   const kind = strands[i];
   assert.ok([0, 1, 2].includes(kind));
@@ -24,9 +25,17 @@ for (let i = 3; i < strands.length; i += 32) {
   if (kind === 0) {
     const root = strands[i + 8], tip = strands[i + 28];
     assert.ok(root >= 9 && root < 22 && tip < root, 'fine tapered vellus radius in micrometres');
+    const [x,y,z] = [0,4,8].map(axis => [0,1,2].reduce((sum,k) =>
+      sum+(strands[i+5+k]-pose[12+k])*pose[axis+k],0));
+    if (y>-45 && y< -8 && z>13 && Math.abs(x)<15) noseHairs++;
+    if (y>-58 && y< -47 && z>6 && Math.abs(x)<17) lipHairs++;
   }
 }
 assert.ok(hairCounts.every(n => n > 0), 'vellus, brows and lashes');
+// The packed web groom keeps the bridge sparser than the upper lip.
+assert.equal(hairCounts[0],27943,'use the web vellus once');
+assert.deepEqual([noseHairs,lipHairs],[167,528],'retain the nose and upper lip groom after clearing the nostrils');
+assert.equal(hairCounts[2],1841,'retain the studio lash groom');
 const body = buffer(2);
 let shoulders = 0;
 for(let i=24414*4;i<body.length && body[i]<0;i+=4) {
@@ -324,6 +333,25 @@ if (process.argv[3]) {
   for(let i=0;i<small.values.length;i+=16) {
     if(!occupied.has(i/16)) assert.equal(small.values[i+7],0,'empty guides stay at rest');
   }
+  // The same guide storage and physical response persist for the full
+  // shot. A seek clears motion even at the offline recording rate.
+  for (const hz of [60,216]) {
+    const bob = bobDynamics(full,19,41);
+    const head = fixed.slice(), guides = bob.values;
+    let swing = 0;
+    for(let i=0;i<6*hz;i++) {
+      head[16]=i ? 1/hz : -1;
+      head[12]=fixed[12]+2*Math.sin(2*Math.PI*4*i/hz);
+      bob.advance(head);
+      assert.equal(bob.values,guides);
+      if (i>=5*hz) swing=Math.max(swing,bob.speed);
+    }
+    assert.ok(swing>0,'the bob still responds through the last second at '+hz+' Hz');
+    head[16]=-1;
+    bob.advance(head);
+    assert.equal(bob.speed,0,'seek clears the swing');
+  }
+
   // A posed body must be able to deflect the falling tips independently
   // of the camera. The two paths differ only in the contact input.
   const contact=bobDynamics(full,19,41), free=bobDynamics(full,19,41);

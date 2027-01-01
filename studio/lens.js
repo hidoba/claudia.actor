@@ -17,9 +17,10 @@ export function focusTarget(frame, head) {
   return eye + (rear-eye)*t*t*(3-2*t);
 }
 
-// Critically damped focus travel in inverse distance. About 130 ms to
-// halfway and 300 ms to 90%, independent of the display refresh rate.
-export function autofocus() {
+// Critically damped focus travel in inverse distance. By default it
+// reaches halfway in 130 ms and 90% in 300 ms at any refresh rate.
+export function autofocus(responseMs = 78) {
+  const rate = 1/responseMs;
   let power, velocity, last;
   return (distance, now) => {
     const dt = now-last;
@@ -29,7 +30,6 @@ export function autofocus() {
       power = target;
       velocity = 0;
     } else {
-      const rate = 1/78;
       const decay = Math.exp(-dt*rate);
       const error = power-target;
       const v = velocity + rate*error;
@@ -40,23 +40,28 @@ export function autofocus() {
   };
 }
 
-export function optics(frame, distance, aperture, zoom) {
+export function optics(frame, distance, aperture, zoom, supersample = 1) {
   // Remove the off-axis principal point shift from the projection row.
   const shift = frame[1]*frame[3] + frame[5]*frame[7] + frame[9]*frame[11];
   const sy = Math.hypot(frame[1]-shift*frame[3],frame[5]-shift*frame[7],frame[9]-shift*frame[11]);
   // Use a 24 mm vertical sensor. Orbit zoom crops the existing image.
-  const focal = 12*sy/zoom;
+  // Wide uses the full gate of a short lens. Other modes crop the
+  // studio lens, including the long-lens push in Macro.
+  const focal = 12*sy/(frame[95] <= -2 ? 1 : zoom);
   const pixels = .5*sy*frame[45];
   frame[113] = distance;
   frame[114] = .5*pixels*focal/(aperture*Math.max(1,distance-focal));
-  frame[115] = Math.min(32, .025*frame[45]);
+  // The maximum blur is in delivery pixels. Preserve it when a capture
+  // renders a larger canvas and resolves it back to the delivery size.
+  frame[115] = Math.min(32*supersample, .025*frame[45]);
 }
 
 // Each rung halves the native image. The smallest level only needs to
 // support the largest permitted circle, even on a very tall display.
 export function lensPyramid(width, height, limit) {
   const w = Math.max(1,width >> 1), h = Math.max(1,height >> 1);
-  const levels = Math.min(4, 1+Math.floor(Math.log2(Math.max(w,h))),
+  // gather() reads up to log2(radius/8) at the larger offline sizes.
+  const levels = Math.min(limit>64 ? 5 : 4, 1+Math.floor(Math.log2(Math.max(w,h))),
     1+Math.ceil(Math.log2(Math.max(1,limit/2))));
   return {w,h,levels};
 }
@@ -75,13 +80,22 @@ fn read_z(p: vec2i) -> vec4f {
 `;
 }
 
-export async function createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input,samples}) {
+export async function createLens({device,pipeline,bind,screen,motion,canvasFormat,uniforms,cutPose,input,samples,dialogue}) {
   const frag = GPUShaderStage.FRAGMENT;
   const depth = [{binding:0,visibility:frag,texture:{sampleType:'depth',multisampled:samples > 1}}];
   const texture = binding => ({binding,visibility:frag,texture:{}});
   const cut = [texture(0),{binding:1,visibility:frag,buffer:{type:'uniform'}}];
   const guide = [texture(0)];
-  const result = [texture(0),texture(1),texture(2),texture(3)];
+  // Two vec4s per pose project the one room texture. Only the dialogue
+  // needs camera samples, but the lens layout is shared with the studio.
+  const room = device.createBuffer({label:'Room camera',size:144*8*4,
+    usage:GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+  if (dialogue) {
+    const {roomProjection} = await import('./warning-track.js');
+    device.queue.writeBuffer(room,0,roomProjection);
+  }
+  const result = [texture(0),texture(1),texture(2),texture(3),
+    {binding:4,visibility:frag,buffer:{type:'uniform'}},texture(5)];
   const [global,pair] = screen.layouts;
   const shutter = motion && [...pair,{binding:3,visibility:frag,buffer:{type:'uniform'}}];
   const hdr = screen.targets[0], layers = [hdr,hdr];
@@ -130,7 +144,7 @@ export async function createLens({device,pipeline,bind,screen,motion,canvasForma
       body:target('Lens radiance',face,bodyField),
       hair:target('Lens groom',scalp,field),
       sharp:bind(pair,face,scalp),
-      result:bind(result,field,softBody,softHair,radii),
+      result:bind(result,field,softBody,softHair,radii,{buffer:room},a),
       destroy() { for (const t of owned) t.destroy(); },
     };
   }
@@ -154,14 +168,20 @@ export async function createLens({device,pipeline,bind,screen,motion,canvasForma
       field = skin;
       bodyDepth = bind(depth,z);
     },
-    prepare(aperture,now) {
+    prepare(aperture,now,directedFocus,supersample) {
       if (!aperture) {
+        uniforms[114] = 0;
         if (chain) release();
         follow = null;
         return;
       }
-      follow ??= autofocus();
-      optics(uniforms,follow(focusTarget(uniforms,cutPose),now),aperture,input[4]);
+      if (directedFocus !== undefined) {
+        follow = null;
+        optics(uniforms,directedFocus,aperture,input[4],supersample);
+      } else {
+        follow ??= autofocus();
+        optics(uniforms,follow(focusTarget(uniforms,cutPose),now),aperture,input[4]);
+      }
     },
     body(encoder,drawScreen,postInputs,hasMotion) {
       chain ??= makeChain();
