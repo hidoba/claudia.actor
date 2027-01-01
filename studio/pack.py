@@ -498,6 +498,44 @@ def clear_sill(value, width, feather):
     return value
 
 
+def clear_muzzle(skin):
+    """Even out the skin around the lips.
+
+    The studio base color has a grey, streaked patch above each lip corner
+    and a green rim under the lower lip. A smile stretches both and they
+    read as stubble. Borrow the tone from the chin and cheeks around them
+    and keep part of the fine detail.
+    """
+    from scipy.ndimage import gaussian_filter, median_filter
+
+    region = (slice(1000, 1480), slice(660, 1388))
+    part = skin[region]
+    v, u = (np.mgrid[1000:1480, 660:1388] + 0.5) / 2048
+    side = abs(u - 0.5)
+    ring = np.hypot(side, (v - 0.586) * 1.5)
+    redness = part[:, :, 1] / np.maximum(0.01, part[:, :, 0])
+    lips = smooth(0.118, 0.098, np.hypot(side, (v - 0.586) * 1.95)) * smooth(0.50, 0.36, gaussian_filter(redness, 3))
+    nose = smooth(0.098, 0.082, side) * smooth(0.532, 0.518, v)
+    weight = smooth(0.176, 0.128, ring) * (1 - nose)
+    known = smooth(0.118, 0.140, ring) * smooth(0.215, 0.18, ring) * (1 - smooth(0.112, 0.092, side) * smooth(0.55, 0.53, v)) + 1e-5
+    tone = np.dstack([median_filter(part[:, :, c], 9) for c in range(3)])
+    fill = np.dstack([gaussian_filter(tone[:, :, c] * known, 46) for c in range(3)])
+    fill /= gaussian_filter(known, 46)[:, :, None]
+    # Blur within the skin only, so the lips don't bleed into the detail.
+    dry = (1 - lips) ** 2 + 1e-4
+    soft = np.dstack([gaussian_filter(part[:, :, c] * dry, 5) for c in range(3)]) / gaussian_filter(dry, 5)[:, :, None]
+    fine = np.clip(part / np.maximum(soft, 0.01), 0.75, 1.15)
+    even = fill * (1 + 0.45 * (fine - 1))
+    part += (even - part) * (weight * (1 - lips))[:, :, None]
+    # The source edge runs through ochre. Blend straight from lip to skin.
+    inside = lips**3 + 1e-4
+    rose = np.dstack([gaussian_filter(part[:, :, c] * inside, 7) for c in range(3)]) / gaussian_filter(inside, 7)[:, :, None]
+    core = smooth(0.86, 0.995, gaussian_filter(lips, 3))[:, :, None]
+    edge = even + (rose + (part - rose) * core - even) * lips[:, :, None]
+    part += (edge - part) * weight[:, :, None] * (1 - core)
+    return skin
+
+
 def face_maps(w):
     OUT.mkdir(exist_ok=True)
     # Keep the UE UVs. The browser decodes albedo in sRGB and samples the
@@ -518,7 +556,7 @@ def face_maps(w):
     # falls off first here, which otherwise leaves a narrow orange fringe.
     border = 4 * mask * (1 - mask) * upper
     skin += border[:, :, None] * [0.028, 0.026, 0.044]
-    save("skin-albedo", encode(clear_sill(skin, 7, 7)), 98)
+    save("skin-albedo", encode(clear_sill(clear_muzzle(skin), 7, 7)), 98)
     # UE normal maps point along +v in green. Super Real uses -v.
     normal = clear_sill(rgb(w / "studio165/OralNormal165", 1024), 6, 6)
     for i, channel in enumerate("xy"):

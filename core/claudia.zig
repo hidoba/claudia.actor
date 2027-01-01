@@ -166,6 +166,21 @@ pub fn addFairing(delta: [][3]f32) !void {
 const profile = @embedFile("profile-fit.bin");
 const depth = @embedFile("facial-depth.bin");
 const nasal_profile = @embedFile("nasal-profile.bin");
+// The remodelled face keeps the mouth of the published portrait when it
+// smiles: what its closed and parted smiles lack of that, in 1/2048 mm.
+const smiles = [2][]const u8{ @embedFile("closed-smile.bin"), @embedFile("parted-smile.bin") };
+
+pub fn addSmile(delta: [][3]f32, parted: bool) !void {
+    try scaleOffsets(delta, smiles[@intFromBool(parted)], 2048);
+}
+
+// Evens out the upper lip beside the commissures, in 1/2048 mm. In an open
+// mouth its red would fold in behind the skin there, and its edge would hook
+// up into the corner and sag next to it.
+pub fn straightenCorners(delta: [][3]f32) !void {
+    try scaleOffsets(delta, @embedFile("corner-edge.bin"), 2048);
+}
+
 const Offset = extern struct { vertex: u16, xyz: [3]i16 };
 
 // Restore the sculpted pucker at full weight. Only the lips lose the
@@ -186,10 +201,14 @@ fn preservePucker(vertices: []const types.Vertex, channel: types.Channel, first:
 
 // Sparse LOD0 offsets in 1/4096 mm, applied before rebuilding normals.
 fn addOffsets(delta: [][3]f32, bytes: []const u8) !void {
+    try scaleOffsets(delta, bytes, 4096);
+}
+
+fn scaleOffsets(delta: [][3]f32, bytes: []const u8, scale: f32) !void {
     if (bytes.len % @sizeOf(Offset) != 0) return error.InvalidFaceOffset;
     for (std.mem.bytesAsSlice(Offset, bytes)) |row| {
         if (row.vertex >= delta.len) return error.InvalidFaceOffset;
-        for (&delta[row.vertex], row.xyz) |*d, value| d.* += @as(f32, @floatFromInt(value)) / 4096;
+        for (&delta[row.vertex], row.xyz) |*d, value| d.* += @as(f32, @floatFromInt(value)) / scale;
     }
 }
 
@@ -496,6 +515,41 @@ test "the calibrated nasal profile preserves the eye and mouth landmarks" {
     try std.testing.expect(delta[13104][0] == 0 and delta[13104][2] > 0);
     try std.testing.expect(delta[11863][2] < 0);
     for ([_]usize{ 24158, 2842, 18007, 17639, 8029, 9271, 11414, 16404 }) |index| {
+        try std.testing.expectEqual([3]f32{ 0, 0, 0 }, delta[index]);
+    }
+}
+
+test "the smile corrections stay small and leave the eyes, nose and neck alone" {
+    const delta = try std.testing.allocator.alloc([3]f32, 24414);
+    defer std.testing.allocator.free(delta);
+    for ([_]bool{ false, true }) |parted| {
+        @memset(delta, @splat(0));
+        try addSmile(delta, parted);
+        for (delta) |d| try std.testing.expect(d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 1.5 * 1.5);
+        // The lips regain their height at the corners and depth at the centre.
+        try std.testing.expect(delta[8029][1] > 0.3 and delta[9271][1] > 0.3);
+        try std.testing.expect(delta[18640][2] > 0.5);
+        for ([_]usize{ 24158, 2842, 18007, 17639, 13104, 11863, 11414, 16404 }) |index| {
+            try std.testing.expectEqual([3]f32{ 0, 0, 0 }, delta[index]);
+        }
+    }
+}
+
+test "the straightened lip edge moves the commissures by less than a millimetre and keeps the lip centre and the face around the mouth in place" {
+    const delta = try std.testing.allocator.alloc([3]f32, 24414);
+    defer std.testing.allocator.free(delta);
+    @memset(delta, @splat(0));
+    try straightenCorners(delta);
+    var most: f32 = 0;
+    for (delta) |d| most = @max(most, d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    try std.testing.expect(most > 0.25 and most < 1.5 * 1.5);
+    for ([_]usize{ 8029, 9271 }) |index| {
+        for (delta[index]) |d| try std.testing.expect(@abs(d) < 0.9);
+    }
+    for ([_]usize{ 18640, 8446 }) |index| {
+        for (delta[index]) |d| try std.testing.expect(@abs(d) < 0.05);
+    }
+    for ([_]usize{ 24158, 2842, 18007, 17639, 13104, 11863, 11414, 16404 }) |index| {
         try std.testing.expectEqual([3]f32{ 0, 0, 0 }, delta[index]);
     }
 }

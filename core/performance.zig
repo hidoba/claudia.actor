@@ -295,6 +295,7 @@ const FoldDriver = struct {
 // surface of the dental arch. The lip centre and the teeth stay fixed.
 const corner_start = fold_start + 4;
 const recorded_smile = corner_start + 5;
+const corner_edge = corner_start + 6;
 
 fn addCornerShapes(temp: Allocator, skin: types.Part, shapes: *std.ArrayList(types.Morph)) !void {
     for (0..2) |side| {
@@ -334,6 +335,31 @@ fn addCornerShapes(temp: Allocator, skin: types.Part, shapes: *std.ArrayList(typ
 fn cornerContact(base: *const LiveBase) f32 {
     return FoldDriver.smooth(base.mouth[2] / 0.78) * FoldDriver.smooth((base.corners[0] + base.corners[2]) / 9);
 }
+
+// The gap between the rims at the centre of the mouth, from the recorded
+// modes and the five mouth poses. The corner edge only shows in an open mouth.
+const OpenDriver = struct {
+    gap: [rank + 5]f32 = @splat(0),
+
+    fn init(shapes: []const types.Morph) OpenDriver {
+        var driver = OpenDriver{};
+        for (shapes) |shape| {
+            const c = @backingInt(shape.channel);
+            if (c >= driver.gap.len) continue;
+            for ([_]usize{ 18640, 8446 }, [_]f32{ 1, -1 }) |k, sign| {
+                if (k < shape.first or k - shape.first >= shape.delta.len) continue;
+                driver.gap[c] += sign * shape.delta[k - shape.first][1];
+            }
+        }
+        return driver;
+    }
+
+    fn drive(self: *const OpenDriver, pose: *deform.Pose) void {
+        var gap: f32 = 0;
+        for (self.gap, pose.weights[0..rank + 5]) |d, w| gap += d * w;
+        pose.weights[corner_edge] = FoldDriver.smooth((gap - 1) / 6);
+    }
+};
 
 // The recorded modes include speech and smiles. Measure the lip junctions
 // in the local rig so only the smiling poses use the new shape.
@@ -378,6 +404,7 @@ const SmileDriver = struct {
 pub const Take = struct {
     folds: FoldDriver,
     smile: SmileDriver,
+    open: OpenDriver,
     motion: BakedMotion,
     bank: deform.Deform,
     pivots: [4][3]f32,
@@ -418,6 +445,7 @@ pub const Take = struct {
         // never replace the live OpenXR channels or the microphone guide.
         var folds: FoldDriver = undefined;
         var smile: SmileDriver = undefined;
+        var open: OpenDriver = undefined;
         const recorded = try temp.dupe(types.Part, parts);
         for (recorded, 0..) |*part, i| {
             part.morphs = &.{};
@@ -529,6 +557,7 @@ pub const Take = struct {
                             }
                         }
                     }
+                    if (i == 0 and (j == 1 or j == 2)) try @import("root").addSmile(delta, j == 2);
                     try shapes.append(temp, .{ .channel = @fromBackingInt(@intCast(rank + j)), .first = 0, .delta = delta });
                 }
                 if (i == 0) {
@@ -592,13 +621,18 @@ pub const Take = struct {
                 smile = .init(part.*, shapes.items);
                 folds = try FoldDriver.init(temp, part.*, &shapes);
                 try addCornerShapes(temp, part.*, &shapes);
+                const edge = try temp.alloc([3]f32, part.vertices.len);
+                @memset(edge, @splat(0));
+                try @import("root").straightenCorners(edge);
+                open = .init(shapes.items);
+                try shapes.append(temp, .{ .channel = @fromBackingInt(corner_edge), .first = 0, .delta = edge });
             }
             part.morphs = shapes.items;
         }
         if (reader.data.len != 0) return error.TrailingTakeData;
         var opening: [4]Affine = undefined;
         for (&opening, pivots, motion.recorded[0][0].joints) |*bone, p, k| bone.* = joint(k, p);
-        return .{ .folds = folds, .smile = smile, .motion = motion, .opening = opening, .bank = try .init(gpa, temp, recorded), .pivots = pivots, .neck = neck };
+        return .{ .folds = folds, .smile = smile, .open = open, .motion = motion, .opening = opening, .bank = try .init(gpa, temp, recorded), .pivots = pivots, .neck = neck };
     }
 
     // Reuse the quiet weight shifts before the closing lean. The slowed
@@ -683,6 +717,7 @@ pub const Take = struct {
                 face.weights[corner_start + 4] = cornerContact(base_pose);
             }
             self.folds.drive(&face, live, null, 0);
+            self.open.drive(&face);
             self.bank.blend(&face, bank, live, 1, vertices);
             self.skinNeck(idle, vertices);
             self.motion.apply(idle[0], base_pose.arms, vertices);
@@ -725,8 +760,12 @@ pub const Take = struct {
             pose.weights[rank + 8] = base_pose.lip_release * (1 - amount);
             for (base_pose.corners, corner_start..) |w, i| pose.weights[i] += w * (1 - amount);
             pose.weights[corner_start + 4] = cornerContact(base_pose) * (1 - amount);
+            self.open.drive(&pose);
             self.bank.blend(&pose, bank, live, 1 - amount, vertices);
-        } else self.bank.run(&pose, vertices);
+        } else {
+            self.open.drive(&pose);
+            self.bank.run(&pose, vertices);
+        }
         self.skinNeck(bones, vertices);
         const arms = blendArms(base_pose.arms, sample(ArmKey, self.motion.arms, frame), amount);
         self.motion.apply(bones[0], arms, vertices);

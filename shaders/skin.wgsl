@@ -233,6 +233,8 @@ fn foldEdge(side: u32, u: f32) -> f32 {
     cavity = max(pore,0.) + (2.5 + 4. * fine) * max(.98-detail.w,0.);
     relief = clamp(1. - .07 * pore + .53 * (detail.w - .98), .6, 1.1);
     albedo *= 1. - face*(1.-lip)*((1.5 + 3.5 * fine)*max(.98-detail.w,0.) + .07*max(pore,0.))*vec3f(.45,1.,1.1);
+    // The lining of the cheeks, seen past the last teeth, gets little light.
+    albedo *= 1. - .78*smoothstep(.13,.11,max(min(region.x,1.-region.x),region.y));
     if (lip > 0.) {
       // The atlas has too few texels here. Take only the broad colour from
       // it, and the surface from a patch ten times as fine as the normal map.
@@ -240,7 +242,7 @@ fn foldEdge(side: u32, u: f32) -> f32 {
       albedo *= mix(vec3f(1.), soft/max(painted,vec3f(.01)), .8*lip);
       let pads = textureSampleGrad(lip_detail, samp, saturate((region-LIPS.xy)/LIPS.zw), uvX/LIPS.zw, uvY/LIPS.zw);
       let furrow = lip * (1. - pads.w) * .62;
-      detail = vec4f(detail.xy + 1.15*lip*(pads.xy - 128./255.), detail.z - .05*lip + .11*furrow, detail.w);
+      detail = vec4f(detail.xy + 1.6*lip*(pads.xy - 128./255.), detail.z - .05*lip + .11*furrow, detail.w);
       albedo *= 1. + lip*(pads.z-.5)*vec3f(.45,.85,.80) - furrow*vec3f(.15,.30,.26);
       relief *= 1. - .30*furrow;
       cavity += .5*furrow;
@@ -405,7 +407,7 @@ fn foldEdge(side: u32, u: f32) -> f32 {
       let e = (side-.165+.012*b+.006*b*b)/.010;
       let r = (atlas.y-.542)/.036;
       let f = (side-.111-.026*r+.012*r*r)/.008;
-      let cavity = .48*exp(-d*d-a*a) + .38*exp(-e*e-b*b) + .19*exp(-f*f-r*r);
+      let cavity = .30*exp(-d*d-a*a) + .20*exp(-e*e-b*b) + .10*exp(-f*f-r*r);
       let compression = lift*(.66+.075*lift);
       let occluded = compression*cavity;
       diffuse *= 1. - .61*occluded;
@@ -422,7 +424,7 @@ fn foldEdge(side: u32, u: f32) -> f32 {
       shine *= 1. + .15*lower*vermilion - .33*vermilion*(1.-lower);
       let tuck = frame.smile.w;
       let furrow = (side-.174+.018*b)/.008;
-      let shade = tuck*(.15*exp(-furrow*furrow-b*b)+.16*exp(-f*f-r*r));
+      let shade = tuck*(.08*exp(-furrow*furrow-b*b)+.08*exp(-f*f-r*r));
       diffuse *= 1. - shade;
       relief *= 1. - shade;
       let peak = lower*lip*exp(-pow(side/.029,2.))*frame.smile.z;
