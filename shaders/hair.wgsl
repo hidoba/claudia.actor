@@ -34,7 +34,9 @@ const SHUT_LASH = 4.0;
   let cv = to_eye - sv * t;
   let cos_phi = dot(cl, cv) / sqrt(dot(cl, cl) * dot(cv, cv) + 1e-4);
   let around = sqrt(saturate(0.5 + 0.5 * cos_phi));
-  let color = look.rgb * fract(p.w);
+  // The photo's brown, for the studio flash it was matched under.
+  let warm = STUDIO && look.w == BROW && frame.sh[7].w > .5;
+  let color = look.rgb * fract(p.w) * select(vec3f(1.), vec3f(3.03,1.30,.68), warm);
   let mirror = 0.25 * around * 0.09 * lobe(sl + sv + 0.07, 0.14);
   let through = 1.6 * exp(-3.65 * cos_phi - 3.98) * sqrt(color) * lobe(sl + sv - 0.035, 0.25);
   let inside = exp(17.0 * cos_phi - 16.78) * color * lobe(sl + sv - 0.14, 0.3);
@@ -86,6 +88,12 @@ const SHUT_LASH = 4.0;
       let axis = normalize(frame.eye[1].xyz-frame.eye[0].xyz);
       let root = hair[first].xyz - .5*(frame.eye[0].xyz+frame.eye[1].xyz);
       opacity *= 1.-.25*smoothstep(35.,45.,abs(dot(root,axis)));
+      if (frame.sh[7].w > .5) {
+        // Several rows project onto the same lid at grazing angles.
+        // Reduce their combined opacity, retaining the dark lash roots.
+        let overlap = smoothstep(.60,.99,abs(dot(axis,to_eye)));
+        opacity *= 1.-overlap*mix(.20,.53,smoothstep(1.,4.,f32(k)));
+      }
     }
     sky += select(vec3f(.44),vec3f(1.19,1.32,.93),lash) * color;
     if (frame.sh[7].w > .5) { sky *= .17; }

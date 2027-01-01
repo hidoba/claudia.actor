@@ -16,6 +16,10 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+import fringe
+import lips
+import vellus
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "studio/textures"
 # Super Real uses millimetres, y up, z toward the viewer. Keep the native
@@ -243,45 +247,6 @@ def cloth(w, name):
     return points, faces
 
 
-def peach_fuzz(w, skin, n, faces):
-    # Keep Claudia's cheek, chin and jaw groom. The same file also covers
-    # the shoulders, which are outside the animated part of this mesh.
-    with (w / "VellusFace.bin").open("rb") as f:
-        count, length = np.fromfile(f, "<i4", 2)
-        p = head(np.fromfile(f, "<f4", count * length * 3).reshape(-1, 3) * 10)
-        p = p.reshape(count, length, 3)
-        r = np.fromfile(f, "<f4").reshape(count, length) * 5  # cm diameter to mm radius
-    keep = p[:, 0, 1] > -110
-    j = np.rint(np.linspace(0, length - 1, 6)).astype(int)
-    original, radii = p[keep][:, j], r[keep][:, j]
-
-    # Shorter, sparser hairs over the upper cheek and bridge. Sample
-    # uniformly by area in the neutral mesh, avoiding eyelids and nostrils.
-    a, b, c = skin[faces].transpose(1, 0, 2)
-    x, y, z = ((a + b + c) / 3).T
-    cheek = smooth(12, 24, abs(x)) * smooth(50, 32, abs(x))
-    cheek *= smooth(-54, -37, y) * smooth(-12, -22, y)
-    nose = smooth(11, 6, abs(x)) * smooth(-38, -31, y) * smooth(5, -8, y)
-    area = np.linalg.norm(np.cross(b - a, c - a), axis=1) * 0.5
-    weights = area * (0.63 * cheek + 0.46 * nose) * smooth(-24, -4, z)
-    rng = np.random.default_rng(413)
-    count = round(weights.sum())
-    triangles = faces[rng.choice(len(faces), count, p=weights / weights.sum())]
-    bary = rng.dirichlet([1, 1, 1], count)
-    root = np.einsum("ni,nij->nj", bary, skin[triangles])
-    up = unit(np.einsum("ni,nij->nj", bary, n[triangles]))
-    flow = rng.normal(0, 0.43, root.shape) + [0, -1, -0.18]
-    flow[:, 0] += 0.34 * np.sign(root[:, 0])
-    flow = unit(flow - up * (up * flow).sum(1, keepdims=True))
-    t = np.linspace(0, 1, 6)[None, :, None]
-    size = rng.uniform(0.35, 0.92, (count, 1, 1))
-    rise = size * rng.uniform(0.35, 0.77, (count, 1, 1)) * t * (1.15 - 0.38 * t)
-    extra = root[:, None] + up[:, None] * (rise - 0.02) + flow[:, None] * size * t * (0.5 + 0.42 * t)
-    width = rng.uniform(0.010, 0.016, (count, 1)) * (1 - 0.88 * t[0, :, 0] ** 1.8)
-    print("Vellus curves", len(original), "studio and", count, "short")
-    return np.concatenate([original, extra]), np.concatenate([radii, width])
-
-
 def match_left_cheek(p, n):
     """Match the screen-left hollow to the right in Claudia's neutral head space."""
     x, y, z = p.T
@@ -310,41 +275,17 @@ def match_left_cheek(p, n):
     return fitted
 
 
-def carry_fuzz(curves, original, fitted, faces):
-    """Interpolate the cheek displacement at each vellus root on the old skin."""
-    roots = curves[:, 0]
-    changed = np.any(original != fitted, axis=1)
-    patch = faces[changed[faces].any(axis=1)]
-    if not len(patch):
-        return curves
-    # Find the containing triangle in its local tangent plane. Retain the
-    # strand's original length, curl and stand-off from the skin.
-    centers = original[patch].mean(axis=1)
-    _, nearest = cKDTree(centers).query(roots, k=min(16, len(patch)))
-    tris = patch[nearest.reshape(len(roots), -1)]
-    a, b, c = original[tris].transpose(2, 0, 1, 3)
-    u, v, w = b - a, c - a, roots[:, None] - a
-    normal = np.cross(u, v)
-    square = np.maximum(1e-12, (normal * normal).sum(axis=2))
-    s = (np.cross(w, v) * normal).sum(axis=2) / square
-    t = (np.cross(u, w) * normal).sum(axis=2) / square
-    bary = np.stack((1 - s - t, s, t), axis=2)
-    distance = np.abs((w * normal).sum(axis=2)) / np.sqrt(square)
-    valid = (bary.min(axis=2) >= -1e-5) & (distance < .5)
-    i = np.flatnonzero(valid.any(axis=1))
-    j = np.where(valid, distance, np.inf)[i].argmin(axis=1)
-    delta = (fitted - original)[tris[i, j]]
-    out = curves.copy()
-    out[i] += np.einsum("ni,nij->nj", bary[i, j], delta)[:, None]
-    return out
+def groom(w, skin, n, faces, fitted, uv):
+    # The fine hairs grow on the fitted skin. Brows and lashes are curves.
+    rows = [row.tobytes() for row in vellus.grow(fitted, normals(fitted, faces), uv, faces)]
+    return rows + fringe_rows(w, skin, n)
 
 
-def groom(w, skin, n, faces, fitted):
+def fringe_rows(w, skin, n):
     tree = cKDTree(skin)
     rows = []
+
     def curves(name, kind):
-        if kind == 0:
-            return peach_fuzz(w, skin, n, faces)
         with (w / (name + ".bin")).open("rb") as f:
             count, length = np.fromfile(f, "<i4", 2)
             v = head(
@@ -355,9 +296,9 @@ def groom(w, skin, n, faces, fitted):
             )
         return v, radius
 
-    for name, kind in [("VellusFace", 0), ("Brows167C", 1), ("Sweep164", 2)]:
-        v, radius = curves(name, kind)
-        count, length = radius.shape
+    for name, kind in [("Brows167C", 1), ("Sweep164", 2)]:
+        v, radius = fringe.loosen(kind, *curves(name, kind), skin, n, tree)
+        count = len(v)
         # The local x basis must be tangent and must not cross the lid seam.
         d, idx = tree.query(v[:, 0], k=14)
         root = idx[:, 0]
@@ -367,14 +308,10 @@ def groom(w, skin, n, faces, fitted):
         quality = flat / np.maximum(d, 0.03) * np.maximum(0, same) ** 3 / (1 + d * 0.3)
         edge = idx[np.arange(count), np.argmax(quality, axis=1)]
         assert np.all(quality.max(1) > 0.01)
-        if kind == 0:
-            # Keep the original root and edge indices for the animation rig.
-            v = carry_fuzz(v, skin, fitted, faces)
-        j = np.rint(np.linspace(0, length - 1, 6)).astype(int)
         for i in range(count):
             rows.append(
                 struct.pack(
-                    "<3I24f", root[i], edge[i], kind, *v[i, j].ravel(), *radius[i, j]
+                    "<3I24f", root[i], edge[i], kind, *v[i].ravel(), *radius[i]
                 )
             )
     return rows
@@ -399,7 +336,7 @@ def geometry(w, source, runtime):
         weight = np.ones(len(p))
         if material == 0:
             fitted = match_left_cheek(p, n)
-            strands = groom(w, p, n, t, fitted)
+            strands = groom(w, p, n, t, fitted, uv[idx])
             p = fitted
             n = normals(p, t)
             lips = np.searchsorted(idx, [8444, 18636])
@@ -514,28 +451,60 @@ def surfaces(w, source):
                 save("dental-"+ch, np.asarray(tex.getchannel(i),np.float32)/255,96)
 
 
-def textures(w, micro, source):
+def rgb(path, size):
+    with Image.open(path.with_name(path.name + ".png")) as im:
+        return np.asarray(im.convert("RGB").resize((size, size), Image.Resampling.LANCZOS), np.float32) / 255
+
+
+def encode(v):
+    return np.maximum(v, 0.0) ** (1 / 2.2)
+
+
+# The base colour has a brown band painted from the corner of each nostril to
+# the foot of the wing, and the cavity map repeats it. On the face it reads as
+# a drawn line. (distance from the midline, row) in 2048 texels.
+SILL = [(58, 1071), (80, 1069), (100, 1064), (115, 1055), (125, 1050), (140, 1046), (156, 1040)]
+
+
+def clear_sill(value, width, feather):
+    """Replace the band with the skin on both sides of it."""
+    from scipy.ndimage import gaussian_filter
+
+    size = len(value)
+    y, x = np.mgrid[990:1110, 824:1224] + 0.5
+    u = abs(x - 1024)
+    distance = np.full(x.shape, 1e9)
+    for (ax, ay), (bx, by) in zip(SILL, SILL[1:]):
+        dx, dy = bx - ax, by - ay
+        t = np.clip(((u - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1)
+        distance = np.minimum(distance, np.hypot(u - ax - t * dx, y - ay - t * dy))
+    step = 2048 // size
+    mask = 1 - smooth(width, width + feather, distance)
+    # Keep clear of the lower edge of the opening.
+    mask *= smooth(1.16, 1.3, np.hypot((u - 78) / 36, (y - 1030) / 27))
+    mask = mask.reshape(120 // step, step, 400 // step, step).mean((1, 3))
+    region = (slice(990 // step, 1110 // step), slice(824 // step, 1224 // step))
+    part = value[region]
+    flat = part.reshape(*part.shape[:2], -1)
+    known = np.maximum(1 - mask, 1e-4) ** 2
+    # Only borrow from skin. The opening itself is much darker.
+    yy, xx = y[::step, ::step], abs(x[::step, ::step] - 1024)
+    known = known * (np.hypot((xx - 78) / 42, (yy - 1028) / 35) > 1)
+    sigma = 11 / step
+    fill = np.dstack([gaussian_filter(flat[:, :, c] * known, sigma) for c in range(flat.shape[2])])
+    fill /= np.maximum(gaussian_filter(known, sigma), 1e-6)[:, :, None]
+    flat += (fill - flat) * mask[:, :, None]
+    value[region] = flat.reshape(part.shape)
+    return value
+
+
+def face_maps(w):
     OUT.mkdir(exist_ok=True)
-
-    def rgb(name, size):
-        with Image.open(w / (name + ".png")) as im:
-            return (
-                np.asarray(
-                    im.convert("RGB").resize((size, size), Image.Resampling.LANCZOS),
-                    np.float32,
-                )
-                / 255
-            )
-
-
-    def encode(v):
-        return np.maximum(v, 0.0) ** (1 / 2.2)
-
     # Keep the UE UVs. The browser decodes albedo in sRGB and samples the
     # four detail channels as independent linear planes.
     # Lip174 is the corrected studio atlas. Its basename is shared with
     # the old atlas, but the transition at the Cupid's bow is different.
-    skin = rgb("studio174/Skin167_B6", 2048) ** 2.2
+    skin = rgb(w / "studio174/Skin167_B6", 2048) ** 2.2
     # Tint the lip once in linear light. A second threshold on the tinted
     # colour in the fragment shader used to brighten the upper lip border.
     v, u = np.ogrid[0:1:2048j, 0:1:2048j]
@@ -549,19 +518,25 @@ def textures(w, micro, source):
     # falls off first here, which otherwise leaves a narrow orange fringe.
     border = 4 * mask * (1 - mask) * upper
     skin += border[:, :, None] * [0.028, 0.026, 0.044]
-    save("skin-albedo", encode(skin), 98)
+    save("skin-albedo", encode(clear_sill(skin, 7, 7)), 98)
     # UE normal maps point along +v in green. Super Real uses -v.
-    normal = rgb("studio165/OralNormal165", 1024)
+    normal = clear_sill(rgb(w / "studio165/OralNormal165", 1024), 6, 6)
     for i, channel in enumerate("xy"):
         save("skin-detail-" + channel, 128/255 + (1 - 2*i) * (normal[:, :, i] - 0.5), 98)
-    wet = rgb("cycles171/T_Vermilion", 1024)[:, :, 0]
+    wet = rgb(w / "cycles171/T_Vermilion", 1024)[:, :, 0]
     # The cavity red plane marks recesses and green marks ridges.
-    cavity = rgb("cycles171/T_Face_Editable_Cavity_8", 1024)[:, :, 0]
+    cavity = rgb(w / "cycles171/T_Face_Editable_Cavity_8", 1024)[:, :, 0]
     from scipy.ndimage import gaussian_filter
 
     pits = cavity - gaussian_filter(cavity, 4)
     save("skin-detail-z", 0.395 - 0.078 * np.clip(wet * 2, 0, 1) + 0.11 * pits)
-    save("skin-detail-w", 1 - 0.39 * np.maximum(pits, 0), 96)
+    save("skin-detail-w", clear_sill(1 - 0.39 * np.maximum(pits, 0), 11, 5), 96)
+
+
+def textures(w, micro, source):
+    from scipy.ndimage import gaussian_filter
+
+    face_maps(w)
 
     # Independent tile at original resolution. Keep XY, recess and ridge
     # data linear through browser decoding, mip generation and filtering.
@@ -587,14 +562,14 @@ def textures(w, micro, source):
     eye = np.zeros((1024, 1024, 3), np.float32)
     y, x = (np.indices((512, 512), dtype=np.float32) - 255.5) / 256
     r = np.hypot(x, y)
-    pattern = rgb("cycles171/T_Iris_B_M", 512)
+    pattern = rgb(w / "cycles171/T_Iris_B_M", 512)
     fibre = (pattern[:, :, 0] - 0.44) * 1.48 + (pattern[:, :, 1] - 0.74) * 0.58
     density = (0.76 + 0.24 * smooth(0.24, 0.54, r)) * (1 + fibre)
     density *= 1 - 0.63 * smooth(0.67, 0.88, r)
     iris = density[:, :, None] * [0.094, 0.136, 0.188]
     eye[:512, :512] = iris
     eye[:512, 512:] = iris[:, ::-1]
-    white = rgb("cycles171/T_EyeSclera_D", 1024)[256:768, 256:768]
+    white = rgb(w / "cycles171/T_EyeSclera_D", 1024)[256:768, 256:768]
     veins = white - gaussian_filter(white, (3, 3, 0))
     eye[512:, :512] = np.clip(white + 0.95 * veins, 0, 1) ** 2.2 * [0.78, 0.85, 1.02]
     # V10 unfolds the lid pigment during a blink. Its complete variation
@@ -620,3 +595,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     geometry(args.work, args.base, args.runtime)
     textures(args.work, args.micro, args.base)
+    for channel, plane in zip("xyzw", lips.planes()):
+        save("lips-" + channel, plane, 86)

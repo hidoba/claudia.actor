@@ -528,11 +528,12 @@ pub const Curve = extern struct {
     radii: [shown]f32,
 };
 
-pub fn bind(gpa: std.mem.Allocator, skin: types.Part, curves: []align(1) const Curve) !Hair {
+pub fn bind(gpa: std.mem.Allocator, skin: types.Part, curves: []align(1) const Curve, comptime fitCurve: fn (Curve) Curve) !Hair {
     const rooted = try gpa.alloc(Rooted, curves.len);
     var seeds: std.Random.DefaultPrng = .init(183);
     const rand = seeds.random();
-    for (curves, rooted) |curve, *out| {
+    for (curves, rooted) |source, *out| {
+        const curve = fitCurve(source);
         var strand = Strand{
             .edge = .{ curve.root, curve.next, curve.root },
             .up = skin.vertices[curve.root].normal,
@@ -540,7 +541,7 @@ pub fn bind(gpa: std.mem.Allocator, skin: types.Part, curves: []align(1) const C
             .radius = curve.radii,
             .color = switch (curve.kind) {
                 0 => .{ 0.58, 0.39, 0.25 },
-                1 => .{ 0.029, 0.027, 0.024 },
+                1 => .{ 0.033, 0.027, 0.022 },
                 else => .{ 0.012, 0.012, 0.011 },
             },
             .kind = @fromBackingInt(@intCast(curve.kind)),

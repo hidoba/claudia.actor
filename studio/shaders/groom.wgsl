@@ -26,11 +26,33 @@ struct StrandOut {
   @builtin(position) clip: vec4f,
   @location(0) @interpolate(perspective, centroid) lit: vec3f,
   @location(1) @interpolate(perspective, centroid) shadowUV: vec3f,
-  @location(2) edge: vec2f,
+  @location(2) edge: vec4f, // side and radius in px, mm along the strand, sheen of the cuticle flecks (negative on copper)
+}
+
+const BLACK_SHEEN = vec3f(.193, .230, .251);
+const COPPER_SHEEN = vec3f(1.34, .61, .26);
+
+fn hash(x: f32) -> f32 {
+  var p = fract(x * .1031);
+  p *= p + 33.33;
+  return fract(p * (p + p));
+}
+fn noise(x: f32) -> f32 {
+  let i = floor(x);
+  let f = x - i;
+  return mix(hash(i), hash(i + 1.), f * f * (3. - 2. * f));
+}
+// Brightness of the cuticle, 1/5 on average. Measured in millimetres along
+// the strand, so its grain is the same on a tight bend, where the points
+// crowd together, and on a straight run, where they are far apart.
+fn cuticle(mm: f32) -> f32 {
+  let n = .56 * noise(mm * .105) + .44 * noise(mm * .43 + 71.3);
+  let n2 = n * n;
+  return 1.78 * n2 * n2;
 }
 
 override REUSE: bool = false;
-struct LightSample { r: f32, g: f32, b: f32 }
+struct LightSample { r: f32, g: f32, b: f32, flecks: f32 }
 @group(1) @binding(3) var<storage, read> lighting: array<LightSample>;
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) instance: u32) -> StrandOut {
@@ -50,11 +72,11 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let strandBinding = motion.slot[i];
   if (!SHADOW && i != 0u && pose.params.z > 0.) {
     let center = frame.view_proj * (pose.head * vec4f(rest,1.));
-    let padding = (f32(strandBinding >> 16u)+pose.params.z)*pose.filterParams.zw;
+    let padding = (f32(strandBinding >> 24u)+pose.params.z)*pose.filterParams.zw;
     if (any(abs(center.xy) > vec2f(center.w)+padding)) {
       // Both adjacent segments are wholly beyond the same clip plane.
       // Keep that plane exclusion even if only one endpoint exits early.
-      return StrandOut(center,vec3f(0.),vec3f(0.),vec2f(0.));
+      return StrandOut(center,vec3f(0.),vec3f(0.),vec4f(0.));
     }
   }
   let material = select((strandBinding >> 8u) & 255u, p.z_width_material >> 24u, i == 0u);
@@ -63,9 +85,13 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let axis = unpack4x8snorm(p.tangent_bend);
   var x = rest;
   var tangent = axis.xyz;
+  var along = 0.;
   if (i != 0u) {
     let g = motion.guides[strandBinding & 255u];
     let f = f32(((p.tangent_bend >> 16u) & 0xff00u) | (p.z_width_material >> 24u)) / 65535.;
+    // Half the strand length fills eight spare bits. Each strand starts at
+    // its own place in the noise, so neighbours never share a pattern.
+    along = f * 2. * f32((strandBinding >> 16u) & 255u) + 4096. * fract(f32(i) * .61803399);
     let upper = f <= .5;
     let u = select(2.*f-1.,2.*f,upper);
     let w = select(vec2f(1.+u*u*(u-2.),u*(.5+u*(1.-.5*u))),
@@ -93,7 +119,7 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
     let diffuse = .42 + .6 * key.gain * abs(dot(t, l));
     let shine = pow(abs(dot(normalize(l + eye), t)), 28.) * .043;
     let c = select(vec3f(.010, .013, .010), albedo * diffuse + shine * key.gain, kind >= 2u);
-    return StrandOut(frame.view_proj * vec4f(pos, 1.), c, uvz, vec2f(0.,2.));
+    return StrandOut(frame.view_proj * vec4f(pos, 1.), c, uvz, vec4f(0.,2.,0.,0.));
   }
   let side = select(-1., 1., (v & 1u) == 1u);
   let width = select(pose.filterParams.y, 1., i > SHORT);
@@ -101,7 +127,7 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let across = cross(t, select(eye, l, SHADOW));
   let acrossUnit = across * inverseSqrt(max(1.e-6, dot(across, across))) * side;
   if (SHADOW) {
-    return StrandOut(frame.sun_view_proj * vec4f(pos + radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec2f(0.));
+    return StrandOut(frame.sun_view_proj * vec4f(pos + radius * acrossUnit, 1.), vec3f(0.), vec3f(0.), vec4f(0.));
   }
   let pixels = frame.params.y * pose.params.w;
   let r = radius * pixels;
@@ -110,7 +136,7 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let edge = vec2f(side * (r + .5),r);
   if (REUSE) {
     let c = lighting[index-CLIP];
-    return StrandOut(vertex,vec3f(c.r,c.g,c.b),uvz,edge);
+    return StrandOut(vertex,vec3f(c.r,c.g,c.b),uvz,vec4f(edge,along,c.flecks));
   }
   // Two lobes travelling along the tangent, a pale surface reflection
   // and a wider one tinted by pigment. Variation follows the entire strand.
@@ -120,41 +146,48 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let primary = (s + select(.055, .114, copper)) * select(1.44/.121, 11., copper);
   let secondary = (s - .104) * 7.5;
   let seed2 = seed * seed;
-  let glint = exp(-primary * primary) * select(mix(.105, .76, seed2 * seed2), .145 + seed2 * 1.62, copper);
+  let glint = exp(-primary * primary) * select(mix(.175, .48, seed2 * seed2), .145 + seed2 * 1.62, copper);
   // The broad reflection in the fill remains visible on the back of the cut.
   let ambientLobe = 9. * (dot(t, eye) + .24 + (seed - .5) * .11);
   let fill = exp(-ambientLobe * ambientLobe) * (.11 + .44 * seed);
   let tint = exp(-secondary * secondary);
   let dye = select(vec3f(.00430, .00495, .00530), vec3f(.46, .062, .013), copper);
-  let sheen = select(vec3f(.193, .230, .251), vec3f(1.34, .61, .26), copper);
+  let sheen = select(BLACK_SHEEN, COPPER_SHEEN, copper);
   let crown = smoothstep(86.,135.,rest.y);
   let gloss = select(.84 + .14*smoothstep(25.,75.,rest.y) - .73*crown,
                      .10 + .9*smoothstep(14.,39.,rest.y), copper);
   // Dark fibres absorb most of the incident light. Let individual
   // cuticles catch the flash, especially along the outer silhouette.
   let absorption = select(.017, .35 + .70*seed, copper);
-  let grain = fract(52.982 * fract(dot(rest,vec3f(.0671,.00584,.0231)) + seed));
   let strand = select(1.,.51,i > SHORT);
-  // A sample of grain^4 can change the brightness of a subpixel hair by
-  // an order of magnitude. Fade towards its mean (1/5) before rasterizing,
-  // keeping strand-to-strand variation and both moving specular lobes.
+  // A fleck can change the brightness of a subpixel hair by an order of
+  // magnitude. The light here carries their mean (1/5). Fade the rest out
+  // before rasterizing, keeping strand-to-strand variation and both moving
+  // specular lobes.
   let subpixel = 1. - smoothstep(.18, .64, r);
-  let grain2 = grain * grain;
-  let fleck = mix(grain2 * grain2, .2, pose.filterParams.x * subpixel);
-  let highlight = select((.063 + 2.12 * seed2) * (.21 + 4.3*fleck) * strand,
-                         .19 + 3.7 * fleck, copper);
+  // Hairs weave over each other. If a dim one crosses a bright one, the
+  // bright one breaks into a row of dashes, so keep neighbours comparable.
+  let body = (.44 + 2.05 * seed2) * strand;
+  let highlight = select(body * (.45 + 3.1*.2), .19 + 3.7*.2, copper);
+  let flecks = gloss * glint * key.gain * select(body * 3.1, -3.7, copper)
+             * (1. - pose.filterParams.x * subpixel);
   // Interactive and playback use a different transfer curve without
   // the portrait film toe. Keep the same black point on those views.
   let toe = select(vec3f(.012,.015,.010),vec3f(0.),copper || frame.sh[7].w > .5);
   let col = toe + dye * absorption * (.75 + seed * .51 + tint * .6 * key.gain)
           + sheen * (gloss * glint * highlight * key.gain + select(fill * .016, 0., copper));
-  return StrandOut(vertex,col,uvz,edge);
+  return StrandOut(vertex,col,uvz,vec4f(edge,along,flecks));
 }
 
 fn shade_strand(in: StrandOut) -> vec4f {
   let lit = textureSampleCompareLevel(shadow_map, shadow_samp, in.shadowUV.xy, in.shadowUV.z);
   let a = select(1., saturate(min(in.edge.y * 2., in.edge.y + .5 - abs(in.edge.x))), FINE);
-  return vec4f(in.lit * (.56 + .44 * lit) * a, a);
+  let sheen = select(BLACK_SHEEN, COPPER_SHEEN, in.edge.w < 0.) * abs(in.edge.w);
+  // A hair is round. Wide enough on screen, it darkens towards its sides.
+  let x = in.edge.x / max(in.edge.y, .5);
+  let curve = 1. + .5 * smoothstep(.8, 2.6, in.edge.y) * (.333 - min(x * x, 1.));
+  let color = (in.lit + sheen * (cuticle(in.edge.z) - .2)) * curve;
+  return vec4f(color * (.56 + .44 * lit) * a, a);
 }
 
 @fragment fn fs_layer(in: StrandOut) -> @location(0) vec4f {

@@ -18,6 +18,6 @@ fn shade_points(@builtin(global_invocation_id) id: vec3u) {
     strand += ranges.w-ranges.x;
     targetIndex += (ranges.w-ranges.x)*SHORT_POINTS;
   }
-  let c = ribbon(point*2u, strand+1u).lit;
-  outputLight[targetIndex]=LightSample(c.r,c.g,c.b);
+  let c = ribbon(point*2u, strand+1u);
+  outputLight[targetIndex]=LightSample(c.lit.r,c.lit.g,c.lit.b,c.edge.w);
 }

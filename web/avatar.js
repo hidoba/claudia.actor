@@ -86,7 +86,7 @@ export const studioAudio = document.documentElement.hasAttribute('data-performan
 let idleSampler;
 let idleTime = 0;
 const TEXTURES = studio ? [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'dental', ''], [8, 'enamel', '-srgb'], [11, 'body', '-srgb'],
-  [9, 'skin-micro', ''], [10, 'eye', '-srgb']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
+  [9, 'skin-micro', ''], [10, 'eye', '-srgb'], [12, 'lips', '']] : [[4, 'skin-albedo', '-srgb'], [5, 'skin-detail', ''], [6, 'background', '-srgb'], // by binding
   [8, 'clothes-albedo', '-srgb'], [9, 'clothes-detail', ''], [10, 'eye', '-srgb']];
 
 // Fills a mip level from the one above, or level 0 of a detail map from its four gray images.
@@ -164,7 +164,7 @@ async function createRenderer(device) {
     { binding: 7, visibility: VERTEX, buffer: { type: 'read-only-storage' } }, ...TEXTURES.map(([binding]) => image(binding))];
   // WGSL checks resources before specializing STUDIO. Supply the same
   // layout for the original portrait without loading a second skin map.
-  if (!studio) sceneLayout.push(image(11));
+  if (!studio) sceneLayout.push(image(11), image(12));
   const pairLayout = [image(0), image(1)];
   const fillLayout = [image(0), image(1), image(2), image(3)];
   const bind = (entries, ...resources) => device.createBindGroup({ layout: device.createBindGroupLayout({ entries }),

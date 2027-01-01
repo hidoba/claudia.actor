@@ -121,7 +121,7 @@ const strandChoice = startupDensity(Number(new URLSearchParams(globalThis.locati
 globalThis.document?.addEventListener('visibilitychange', strandChoice.reset);
 
 // Build a small CPU lookup for the opaque ribbons. Store each strand's
-// maximum segment length (in mm, rounded up) in the spare slot bits so a
+// maximum segment length (in mm, rounded up) in the last slot byte so a
 // point can be rejected only when its two neighbours also miss the view.
 export function ribbonIndex(ribbons, slots, clip, count, samples, pool) {
   const pos = new Int16Array(ribbons);
@@ -137,7 +137,7 @@ export function ribbonIndex(ribbons, slots, clip, count, samples, pool) {
       cx+=pos[p];
       cz+=pos[p+2];
     }
-    slots[i]=(slots[i]&65535) | (Math.ceil(Math.sqrt(max2)/128)<<16);
+    slots[i]=(slots[i]&0xffffff) | (Math.min(255,Math.ceil(Math.sqrt(max2)/128))<<24);
     if (i<=pool) {
       x[i-1]=cx/(128*n);
       z[i-1]=cz/(128*n);
@@ -194,7 +194,7 @@ async function lightCache(device, source, constants, frame, pose, data, dynamics
   const pipeline = await device.createComputePipelineAsync({
     label:'Shared ribbon lighting',layout:'auto',compute:{module,entryPoint:'shade_points',constants},
   });
-  const result = device.createBuffer({label:'Ribbon lighting',size:count*12,usage:GPUBufferUsage.STORAGE});
+  const result = device.createBuffer({label:'Ribbon lighting',size:count*16,usage:GPUBufferUsage.STORAGE});
   const ranges = device.createBuffer({label:'Active ribbons',size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const group = (index,buffers)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(index),
     entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))});
@@ -669,7 +669,7 @@ export function sampleGroom(source, target, controls, samples, slots) {
         if (i > 1) area += (density[i-2]+density[i-1])*.5;
       }
 
-      let j = 0, base = 0;
+      let j = 0, base = 0, arc = 0;
       for (let sample = 0; sample <= intervals; sample++,dest++) {
         const distance = sample * (area/intervals);
         while (j < n-2 && distance > base+.5*(density[j]+density[j+1])) {
@@ -686,6 +686,7 @@ export function sampleGroom(source, target, controls, samples, slots) {
         pos[p]   = Math.floor(.5+(a*X[j]+b*X[j1]+c*X[j2]+d*X[j3]));
         pos[p+1] = Math.floor(.5+(a*Y[j]+b*Y[j1]+c*Y[j2]+d*Y[j3]));
         pos[p+2] = Math.floor(.5+(a*Z[j]+b*Z[j1]+c*Z[j2]+d*Z[j3]));
+        if (sample) arc += Math.hypot(pos[p]-pos[p-6],pos[p+1]-pos[p-5],pos[p+2]-pos[p-4]);
         out[p*2+6] = Math.max(1,Math.floor(.5+(a*W[j]+b*W[j1]+c*W[j2]+d*W[j3])));
         const f = Math.floor(.5+(a*K[j]+b*K[j1]+c*K[j2]+d*K[j3]));
         out[p*2+7] = f & 255;
@@ -701,6 +702,9 @@ export function sampleGroom(source, target, controls, samples, slots) {
         axis[p*2+9]  = Math.floor(.5+(dy*q));
         axis[p*2+10] = Math.floor(.5+(dz*q));
       }
+      // Strand length in units of 2 mm. The shader measures its fine detail
+      // along the strand with it, whatever the spacing of the points.
+      slots[1 + (group ? count : 0) + strand] |= Math.min(255,Math.max(1,Math.round(arc/256))) << 16;
     }
   }
   if (dest*12 !== target.byteLength) throw Error('Incorrect tessellated hair size');

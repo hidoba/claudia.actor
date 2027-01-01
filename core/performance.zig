@@ -440,6 +440,11 @@ pub const Take = struct {
             // Five lower-face poses from the actual nonlinear studio rig.
             // Mask below the eyes so a blink or gaze cannot leak from a smile.
             if (i == 0 or part.material == .mouth) {
+                const fair = try temp.alloc([3]f32, if (i == 0) part.vertices.len else 0);
+                if (i == 0) {
+                    @memset(fair, @splat(0));
+                    try @import("root").addFairing(fair);
+                }
                 for ([_]usize{ 0, 34, 218, 87, 195 }, 0..) |frame, j| {
                     const delta = try temp.alloc([3]f32, part.vertices.len);
                     @memset(delta, @splat(0));
@@ -465,13 +470,22 @@ pub const Take = struct {
                             for (change, delta) |*old, fitted| old.* = @as(Vec, fitted) - old.*;
                             try shapes.append(temp, .{ .channel = @fromBackingInt(recorded_smile), .first = 0, .delta = change });
                         }
-                        for (part.vertices, part.statics, delta) |v, st, *d| {
+                        for (part.vertices, part.statics, delta, fair) |v, st, *d, smoothing| {
                             const x = @abs(v.pos[0]);
                             const y = v.pos[1];
                             const overlap = @import("root").cheekWeight(v.pos);
                             d[0] *= 1 - 0.96 * overlap;
                             d[1] *= 1 - 0.72 * overlap;
                             d[2] -= overlap * @max(0, d[2]);
+                            // The tracked smiles already round the pad toward
+                            // the mouth. Ease the neutral redistribution there
+                            // as the cheek rises, retaining the outer taper.
+                            const inner = FoldDriver.smooth((60 - x) / 14);
+                            const lift: f32 = if (j == 1) 0.48 else 0.88;
+                            // Ease the outer cheek without adding forward motion to the smile pad.
+                            const pad_fade = FoldDriver.smooth((x - 34) / 10) * FoldDriver.smooth((-y - 14) / 18) * FoldDriver.smooth((74 + y) / 16);
+                            const rest_change = @as(Vec, @import("root").cheekContour(v.pos)) + camera.scale(smoothing, pad_fade);
+                            d.* = @as(Vec, d.*) - camera.scale(rest_change, lift * inner);
                             if (x > 64 or y < -90 or y > -22 or v.pos[2] < -32) continue;
                             const front = std.math.clamp((v.pos[2] + 32) / 22, 0, 1);
                             const strength = @as(f32, if (j == 1) 1.0 else 0.54) * front;

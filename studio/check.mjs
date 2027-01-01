@@ -324,8 +324,9 @@ if (process.argv[3]) {
     const pool=Math.ceil(n*.62);
     const slots=hair.slots.slice(), order=ribbonIndex(out,slots,clip,n,points,pool);
     for(let i=1;i<slots.length;i++){
-      assert.equal(slots[i]&65535,hair.slots[i]);
-      assert.ok(slots[i]>>>16,'every curve has a culling bound');
+      assert.equal(slots[i]&0xffffff,hair.slots[i]);
+      assert.ok((slots[i]>>>16)&255,'every curve has a length');
+      assert.ok(slots[i]>>>24,'every curve has a culling bound');
     }
     const frame=buffer(0).slice(), head=pose.slice();
     cropBounds(frame,head,.031,.3);
@@ -344,5 +345,10 @@ if (process.argv[3]) {
   }
   checkCut(full, 0x36424f42, [19,41], [55,81], dynamics);
   checkCut(phone, 0x37424f42, [13,29], [15,23], small);
-  assert.deepEqual(small.slots, dynamics.slots, 'same strand materials and motion guides');
+  for (let i=1;i<small.slots.length;i++) {
+    assert.equal(small.slots[i]&65535, dynamics.slots[i]&65535, 'same strand materials and motion guides');
+    // Fewer points cut the corners of a curl, by 2% or so.
+    const a=small.slots[i]>>>16, b=dynamics.slots[i]>>>16;
+    assert.ok(Math.abs(a-b)<=1+.06*b, `same strand length ${a} ${b}`);
+  }
 }

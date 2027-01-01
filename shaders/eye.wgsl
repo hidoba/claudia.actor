@@ -115,7 +115,24 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
   let bent = refract(-v, hit / radius, 1.0 / 1.336);
   let enter = hit + gaze * CORNEA_CENTER;
   let deep = enter + bent * ((IRIS - height) / min(dot(bent, gaze), -0.1));
-  let at = vec2f(dot(deep, right), dot(deep, up));
+  var at = vec2f(dot(deep, right), dot(deep, up));
+  // Near the tangent the single-sphere ray can miss the MetaHuman
+  // globe. Use the projected entrance pupil through the corneal dome.
+  // Its centre stays on the gaze axis. Compress only the meridian
+  // toward the viewer, leaving the perpendicular diameter intact.
+  let incidence = dot(gaze,v);
+  let grazing = select(0., 1.-smoothstep(.24,.86,incidence), STUDIO);
+  if (grazing > 0.) {
+    let dir = vec2f(dot(v,right),dot(v,up));
+    let sine = max(.0001,length(dir));
+    let meridian = dir/sine;
+    let pos = vec2f(dot(p,right),dot(p,up));
+    let acrossEye = dot(pos,meridian);
+    let tangent = acrossEye*incidence - (dot(p,gaze)-9.68)*sine;
+    let ratio = sqrt(incidence*incidence + .25*sine*sine);
+    let apparent = pos + meridian*(tangent/ratio-acrossEye);
+    at = mix(at,apparent,grazing);
+  }
   let r = length(at);
   let inner = select(PUPIL,1.93,STUDIO);
   let baked = max(inner + (r - pupil) * (irisRadius - inner) / (irisRadius - pupil), 0.0);
@@ -150,7 +167,24 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
       white_color *= vec3f(.95,.91,.93);
     }
   }
-  let body = mix(white_color, iris_light, irisMask * smoothstep(LIMBUS - 0.9, LIMBUS - 0.5, height) * f32(reach > 0.0));
+  // Keep the grazing rim in the lid shadow even when the occlusion
+  // sheet is viewed edge-on. The white still follows the globe.
+  let cap = smoothstep(LIMBUS - .9,LIMBUS - .5,height)*f32(reach>0.);
+  let dome = smoothstep(5.1,7.3,dot(p,gaze)) * smoothstep(-.39,-.06,incidence);
+  let underLid = smoothstep(-.4,.15,dot(n_white,up));
+  // The studio key can reach the visible side of the eye during
+  // a head turn. Avoid counting the upper lid occlusion twice.
+  let sideFlash = select(0.,smoothstep(.32,.93,dot(v,l))*smoothstep(.58,.98,abs(dot(axis,v))),
+                         STUDIO && frame.sh[7].w > .5);
+  white_color *= mix(vec3f(1.),vec3f(.89,1.04,1.15)*(1.-(.60-.42*sideFlash)*underLid),grazing);
+  iris_light *= 1.-(.20 + .56*underLid)*grazing*(1.-.75*sideFlash);
+  // Light through the wet dome reaches the iris on a side-lit profile.
+  // Limit compensation to the near eye so the far sclera stays in shadow.
+  let nearSide = smoothstep(.54,.997,dot(axis,v)*select(-1.,1.,in.side==1u));
+  let transmission = grazing * sideFlash * nearSide;
+  let body = mix(white_color*(1.+.57*transmission),
+                 iris_light*(1.+vec3f(1.87,1.57,1.25)*transmission*aperture),
+                 irisMask*mix(cap,dome,grazing));
   let f = fresnel(select(nv,max(.39,nv),STUDIO));
   var wet = mirrored(reflect(-v, n), mix(EYE_RADIUS, CORNEA_RADIUS, clear)) * f
     + min(frame.sun_color.rgb * sunlit * ggx(n, v, l, 0.12, vec3f(F0)), vec3f(12.0));
@@ -160,6 +194,7 @@ fn flash(n: vec3f, v: vec3f, l: vec3f, radius: f32) -> vec3f {
     let power = select(1.,lamp.gain,frame.sh[6].w > 0.);
     wet = flash(n,v,lamp.direction,mix(EYE_RADIUS,radius,clear)) * visibility * power * select(.53,1.24,frame.sh[7].w>.5) + vec3f(.0015,.0018,.0016);
   }
+  wet *= 1. - grazing * (.32 + .52*underLid);
   return SceneOut(vec4f(body * (1.0 - f) + wet, 1.0), vec4f(0.0));
 }
 
@@ -201,10 +236,10 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
   let petal = (p-vec2f(.94,1.22))*vec2f(2.75,3.8)-slope;
   let bulb = (p-vec2f(.68,.53))*vec2f(.48,.83);
   var corner = light*select(1.,lamp.gain,frame.sh[6].w > 0.)*vec3f(1.,.85,.77)*sparkle*select(.43,.88,side);
-  corner += vec3f(.119,.032,.019)*exp(-dot(bed,bed)) + vec3f(.084,.051,.041)*exp(-arc*arc-fold.y*fold.y);
+  corner += vec3f(.055,.026,.022)*exp(-dot(bed,bed)) + vec3f(.084,.051,.041)*exp(-arc*arc-fold.y*fold.y);
   corner += vec3f(.24,.18,.16)*exp(-dot(petal,petal));
   corner *= 1.-.33*smoothstep(.22,.74,abs(slope.x));
-  corner += vec3f(.081,.022,.015)*exp(-dot(bulb,bulb))*(.78+.21*sparkle);
+  corner += vec3f(.036,.017,.013)*exp(-dot(bulb,bulb))*(.78+.21*sparkle);
 
   // The lower strip has its own U range on each side. Filter the thin
   // moving return to preserve energy when it is narrower than one pixel.
@@ -244,7 +279,7 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
     let dark = saturate(.54*top + .72*outer + .46*inner) * edge * (1.-frame.sh[in.side].w);
     // Warm reflected light from the inner lid keeps the wet corner
     // translucent where the upper and lower folds come together.
-    let bounce = mix(vec3f(.03,.026,.018),vec3f(.33,.096,.091),inner);
+    let bounce = mix(vec3f(.03,.026,.018),vec3f(.232,.104,.091),inner);
     return SceneOut(vec4f(bounce*dark,dark),vec4f(0.));
   }
   if (in.kind == SHADE) {
