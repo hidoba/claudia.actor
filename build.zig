@@ -22,6 +22,7 @@ pub fn build(b: *std.Build) void {
     }
     const site = b.addWriteFiles();
     _ = site.addCopyFile(wasm.getEmittedBin(), "avatar.wasm");
+    _ = site.addCopyFile(b.path("studio/settings.js"), "settings.js");
     if (claudia) {
         // The studio player has no camera, microphone, speech or chat modules.
         for ([_][]const u8{ "index.html", "avatar.js", "worker.js", "compile.js", "panel.js" }) |file| {
@@ -102,6 +103,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&playback.step);
         const webcam = b.addSystemCommand(&.{ "node", "studio/check_webcam.mjs" });
         test_step.dependOn(&webcam.step);
+        const settings = b.addSystemCommand(&.{ "node", "studio/check_settings.mjs" });
+        test_step.dependOn(&settings.step);
     }
     for (list(b, "core", ".zig")) |name| {
         const tests = b.addTest(.{ .name = name, .root_module = b.createModule(.{

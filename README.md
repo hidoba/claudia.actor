@@ -1,6 +1,6 @@
 # Claudia
 
-**[Open the live portrait](https://claudia.actor)** · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
+**[Open the live portrait](https://claudia.actor)** · [My room](https://claudia.actor/?sequence=room) · [URL settings](#url-settings) · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
 
 Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Choose a recording, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
 
@@ -22,6 +22,24 @@ Use a WebGPU browser with hardware acceleration enabled. The loading bar shows t
 | Select the return arrow | Welcome blends back to idle. My room stops on its first frame. |
 | Select **Controls → Simulate webcam** | Soften skin detail, smooth motion blur and add local VP8 compression. This starts off. |
 | Open **Controls** | Set the aperture and strand count, toggle depth of field or motion blur, and compare automatic and native hair resolution. |
+
+## URL settings
+
+Change a control, then copy the address bar to share your setup. Pause or scrub to share a specific moment. Try [My room with webcam simulation](https://claudia.actor/?sequence=room&webcam=on) or [a paused orbit at 2.3 seconds](https://claudia.actor/?sequence=room&time=2.3&yaw=20&pitch=-11&strands=30&aperture=2.8). Switches accept `on` and `off`, `true` and `false`, or `1` and `0`.
+
+| Parameter | Effect |
+| --- | --- |
+| `sequence` | `welcome` starts in idle. `room` starts the six-second dialogue. |
+| `time`, `autoplay` | `time=2.3` pauses a recording at 2.3 seconds. Add `autoplay=on` to play from there. Browsers may require a click for audio. |
+| `idle` | `off` pauses the Welcome idle animation. |
+| `webcam` | `on` enables skin softening, smoother motion blur and local VP8 compression. The default is `off`. |
+| `motionBlur`, `dof` | Motion blur and depth of field are independent. Both default to `on`. |
+| `aperture` | Use a stop from the slider, such as `1.2`, `2.8`, `4` (default), `5.6`, `8`, `11` or `16`. |
+| `strands` | Lock hair density at `30`, `50`, `75` or `100` percent. Omit for automatic reduction. |
+| `hairResolution`, `hairAA` | Resolution accepts `auto` (default) or `native`. Hair anti-aliasing accepts `off`, `low` (default) or `high`. |
+| `yaw`, `pitch` | Orbit in degrees relative to the scene camera. Positive angles turn right and down. Pitch is limited to about ±34.4°. |
+| `zoom`, `panY` | Welcome supports zoom from `0.91` to `4` and vertical framing from `-0.45` to `0.45` of the frame height. My room keeps the recorded framing. |
+| `controls`, `fps` | `controls=on` opens the panel. `fps=off` hides the frame counter. |
 
 ## Run it locally
 

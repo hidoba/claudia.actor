@@ -1,7 +1,10 @@
 // The studio idle and the two recordings share one transport. An audio
 // element owns each recording's clock, even when the display drops frames.
-import { beforeFrame, input, movement, studioAudio, roomAudio } from './avatar.js';
+import { beforeFrame, input, movement, studioAudio, roomAudio, view } from './avatar.js';
+import { cameraParams, readSettings, saveSettings } from './settings.js';
 
+const settings = readSettings();
+let idlePaused = !settings.idle;
 const PLAYBACK = 12, PLAYHEAD = 13, FPS = 24;
 const sequences = [{
   id:'welcome', name:'Welcome to my page', line:'Let me bypass all your permissions',
@@ -145,8 +148,8 @@ function setState(next) {
   play.title = action+' · '+current.line;
   play.querySelector('path').setAttribute('d',playing?'M1 1h3.5v10H1zM7.5 1H11v10H7.5z':'M2 0.6L11 6 2 11.4Z');
   idleControls.hidden = next!=='idle';
-  idleButton.textContent = 'Pause idle';
-  movement.paused = next==='paused' || next==='ended';
+  idleButton.textContent = idlePaused ? 'Resume idle' : 'Pause idle';
+  movement.paused = next==='paused' || next==='ended' || (next==='idle' && idlePaused);
   movement.sample = true;
   lastTick = undefined;
 }
@@ -224,7 +227,7 @@ function start() {
     status.textContent = error.name==='NotAllowedError' ? 'Press Play to start with sound.' : 'The recording could not play.';
   });
 }
-function selectSequence(sequence) {
+function selectSequence(sequence, initial = {}) {
   if (current!==sequence) stopAudio();
   current = sequence;
   picker.value = current.id;
@@ -239,9 +242,16 @@ function selectSequence(sequence) {
   total.textContent = ' / '+stamp(duration);
   elapsed.textContent = '';
   reset(false);
+  if (shot && (initial.yaw || initial.pitch)) shot.setView(initial);
   play.disabled = seek.disabled = !voice || !!voice.error;
-  if (play.disabled) status.textContent = 'Could not load this recording.';
-  else if (!idle) start();
+  if (play.disabled) {
+    status.textContent = 'Could not load this recording.';
+    return;
+  }
+  // A time by itself links to a still pose. An explicit autoplay request
+  // starts there, subject to the browser's audio policy.
+  if (initial.time != null) seekTo(Math.min(duration,initial.time));
+  if (initial.autoplay ?? (!idle && initial.time == null)) start();
 }
 for (const sequence of sequences) {
   picker.add(new Option(sequence.name,sequence.id));
@@ -249,7 +259,10 @@ for (const sequence of sequences) {
   if (!audio) continue;
   audio.onended = () => {
     if (current!==sequence || !audio.ended || state!=='playing') return;
-    if (current.idle) reset(true);
+    if (current.idle) {
+      reset(true);
+      saveSettings({time:null,autoplay:null});
+    }
     else {
       position(current.duration);
       setState('ended');
@@ -267,28 +280,34 @@ for (const sequence of sequences) {
 picker.onchange = () => {
   const selected = sequences[picker.selectedIndex];
   selectSequence(selected);
-  if (!['https:','http:'].includes(location.protocol)) return;
-  const url = new URL(location.href);
-  if (url.searchParams.get('mode')==='warning') url.searchParams.delete('mode');
-  if (selected===sequences[0]) url.searchParams.delete('sequence');
-  else url.searchParams.set('sequence',selected.id);
-  history.replaceState(history.state,'',url);
+  saveSettings({sequence:selected.id, time:null, autoplay:null,
+    ...cameraParams(selected.shot ? undefined : view)});
 };
 play.onclick = () => {
-  if (state!=='playing') return start();
+  if (state!=='playing') {
+    start();
+    const time = current.voice.currentTime;
+    saveSettings({time:time ? +time.toFixed(3) : null, autoplay:(current.idle || time) ? true : null});
+    return;
+  }
   request++;
   current.voice.pause();
   setState('paused');
   position(current.voice.currentTime);
+  saveSettings({time:seek.valueAsNumber,autoplay:null});
 };
 idleButton.onclick = () => {
-  movement.paused = !movement.paused;
-  idleButton.textContent = movement.paused ? 'Resume idle' : 'Pause idle';
+  idlePaused = !idlePaused;
+  setState('idle');
+  saveSettings({idle:!idlePaused, time:null, autoplay:null});
 };
-revert.onclick = () => reset(true);
-seek.oninput = () => {
+revert.onclick = () => {
+  reset(true);
+  saveSettings({time:null, autoplay:current.idle ? null : false,
+    ...cameraParams(current.shot ? undefined : view)});
+};
+function seekTo(pos) {
   movement.seekId++;
-  const pos = seek.valueAsNumber;
   const ended = pos>=current.duration;
   transition = undefined;
   entry = false;
@@ -299,7 +318,9 @@ seek.oninput = () => {
   current.voice.currentTime = pos;
   setState(ended ? 'ended' : state==='playing' ? 'playing' : 'paused');
   position(pos);
-};
+}
+seek.oninput = () => seekTo(seek.valueAsNumber);
+seek.onchange = () => saveSettings({time:seek.valueAsNumber,autoplay:state==='playing' ? true : null});
 beforeFrame.add(now => {
   if (state==='playing') {
     position(Math.min(current.duration,current.voice.currentTime),now);
@@ -313,9 +334,7 @@ beforeFrame.add(now => {
     }
   }
 });
-const params = new URLSearchParams(location.search);
-const requested = params.get('sequence') ?? (params.get('mode')==='warning' ? 'room' : null);
-selectSequence(sequences.find(sequence => sequence.id===requested) ?? sequences[0]);
+selectSequence(sequences.find(sequence => sequence.id===settings.sequence) ?? sequences[0],settings);
 
 // Keep the viewer's orbit separate from both the captured camera track and
 // the studio portrait. The core can reframe a paused pose without resampling it.
@@ -338,14 +357,22 @@ function enableOrbit(shot) {
     // Let the lens follow the nearer eye or the back of the bob as we turn.
     return undefined;
   };
-  function resetView() {
+  shot.setView = angles => {
+    yaw = angles.yaw * Math.PI/180;
+    pitch = angles.pitch * Math.PI/180;
+    home.hidden = !yaw && !pitch;
+  };
+  shot.resetView = () => {
     if (movement.macro !== shot) return;
     drag = undefined;
-    yaw = pitch = 0;
-    home.hidden = true;
+    shot.setView({yaw:0,pitch:0});
+  };
+  function resetView() {
+    if (movement.macro !== shot) return;
+    shot.resetView();
+    saveSettings(cameraParams({yaw,pitch}));
   }
   home.onclick = resetView;
-  shot.resetView = resetView;
   canvas.addEventListener('dblclick', resetView);
   canvas.addEventListener('pointerdown', event => {
     if (movement.macro !== shot || !event.isPrimary || event.button !== 0) return;
@@ -362,7 +389,9 @@ function enableOrbit(shot) {
   });
   for (const type of ['pointerup','pointercancel','lostpointercapture']) {
     canvas.addEventListener(type, event => {
-      if (event.pointerId === drag?.pointerId) drag = undefined;
+      if (event.pointerId !== drag?.pointerId) return;
+      drag = undefined;
+      if (movement.macro === shot) saveSettings(cameraParams({yaw,pitch}));
     });
   }
 }

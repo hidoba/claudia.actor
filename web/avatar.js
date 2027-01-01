@@ -1,6 +1,7 @@
 // Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
 // Browser host: feeds the WASM core, uploads what it animates and runs the passes in ENGINE.md.
 import { compile } from './compile.js';
+import { readSettings, cameraParams, saveSettings } from './settings.js';
 
 const canvas = document.querySelector('canvas');
 const button = document.querySelector('#mic');
@@ -18,15 +19,16 @@ const LIT = ['background', 'skin', 'eye', 'mouth', 'clothes', 'hair']; // files 
 const SHADERS = ['shadow', ...LIT, 'sss', 'post'];
 const withGroom = document.documentElement.hasAttribute('data-groom');
 if (withGroom) SHADERS.push('fibres','groom_light','groom','groom_depth','velocity','shutter','lens');
-let blur = true;
+const studio = document.documentElement.dataset.portrait === 'claudia';
+const settings = readSettings(studio ? location.search : '');
+let blur = settings.motionBlur;
 let webcam;
 export function simulateWebcam(preview) {
   webcam?.close();
   webcam = preview;
 }
-export const lensSettings = { mode:'poisson', aperture:4 };
+export const lensSettings = { mode:settings.dof ? 'poisson' : 'off', aperture:settings.aperture };
 export function motionBlur(enabled) { blur = enabled; }
-const studio = document.documentElement.dataset.portrait === 'claudia';
 // The live studio opens once. Wait for the first frame to finish so
 // downloads and shader compilation never consume the lighting cue.
 let opening = studio && withGroom && document.documentElement.hasAttribute('data-performance')
@@ -697,6 +699,12 @@ const FOLLOW = 20, GLIDE = 5, RETURN = 0.7; // per second
 const pointers = new Map(); // that hold the head
 const clampPitch = pitch => Math.min(0.6, Math.max(-0.6, pitch));
 export const view = { yaw: 0, pitch: 0, zoom: 1, panY: 0 };
+if (studio && !(dialogue && settings.sequence === 'room')) {
+  view.yaw = settings.yaw * Math.PI/180;
+  view.pitch = settings.pitch * Math.PI/180;
+  view.zoom = settings.zoom;
+  view.panY = settings.panY;
+}
 const goal = { ...view };
 const speed = { yaw: 0, pitch: 0 }; // radians per second
 let released = 0; // when the viewer let go. Infinity: he stays as he is
@@ -826,8 +834,17 @@ const spread = () => {
   const [a, b] = pointers.values();
   return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 };
+let zoomTimer;
+const saveView = () => {
+  if (studio && !movement.macro) saveSettings(cameraParams(goal));
+};
 const zoomBy = factor => {
-  if (!movement.macro) goal.zoom = Math.min(4, Math.max(studio ? .91 : .7, goal.zoom * factor));
+  if (movement.macro || !Number.isFinite(factor)) return;
+  goal.zoom = Math.min(4, Math.max(studio ? .91 : .7, goal.zoom * factor));
+  if (studio) {
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(saveView,180);
+  }
 };
 canvas.onpointerdown = event => {
   if (movement.macro) return;
@@ -859,6 +876,7 @@ canvas.onpointermove = event => {
 canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = event => {
   if (!pointers.has(event.pointerId)) return;
   pointers.delete(event.pointerId);
+  if (!pointers.size) saveView();
   if (!studio) {
     released = last;
     goal.yaw = view.yaw + speed.yaw / GLIDE;

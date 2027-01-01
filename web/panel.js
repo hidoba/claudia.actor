@@ -1,9 +1,11 @@
 // Copyright (C) 2026 David Dalcu. Part of super-real, AGPL-3.0 with a credit clause, see NOTICE.
 // The controls beside him. A press writes into the core's input (see ENGINE.md) or moves the camera.
 import { afterFrame, beforeFrame, input, lensSettings, motionBlur, simulateWebcam, turnTo, view } from './avatar.js';
+import { readSettings, saveSettings, stops } from './settings.js';
 
 const MOOD = 11; // index into the input
 const studio = document.documentElement.dataset.portrait === 'claudia';
+const settings = readSettings();
 const MOODS = [['Smile', 1], ['Grin', 2], ['Surprised', 3], ['Sad', 4], ['Angry', 5], ['Kiss', 6], ['Wink', 7, 700], ['Nod', 8, 1400], ['Shake', 9, 1400]];
 const VIEWS = [['Front', 0], ['Left', -90], ['Right', 90], ['Back', 180], ['Close-up', 0, 2], ['Turn', NaN]];
 const TURN = 0.6; // radians per second
@@ -37,12 +39,12 @@ if (studio && document.documentElement.hasAttribute('data-performance') &&
   status.setAttribute('role','status');
   const report = text => { status.textContent = text; section.append(status); };
   let choice;
-  for (const label of ['Off','On']) add(buttons,label,async button => {
+  async function selectWebcam(button) {
     if (choice===button) return;
     choice = button;
     press(buttons,choice);
     status.remove();
-    if (label==='Off') return simulateWebcam(null);
+    if (button===buttons.firstElementChild) return simulateWebcam(null);
     try {
       const {callPreview} = await import('./stream.js');
       if (choice===button) simulateWebcam(callPreview(document.querySelector('canvas'),report));
@@ -50,13 +52,17 @@ if (studio && document.documentElement.hasAttribute('data-performance') &&
       if (choice!==button) return;
       choice = buttons.firstElementChild;
       press(buttons,choice);
+      saveSettings({webcam:false});
       report('Could not load webcam simulation.');
       console.warn(error);
     }
+  }
+  for (const label of ['Off','On']) add(buttons,label,button => {
+    saveSettings({webcam:label==='On'});
+    selectWebcam(button);
   });
-  choice = buttons.firstElementChild;
-  press(buttons,choice);
   panel.append(section);
+  selectWebcam(buttons.children[+settings.webcam]);
 }
 
 if (studio && document.documentElement.hasAttribute('data-motion')) {
@@ -67,8 +73,9 @@ if (studio && document.documentElement.hasAttribute('data-motion')) {
   for (const label of ['Off','On']) add(buttons, label, button => {
     motionBlur(label === 'On');
     press(buttons, button);
+    saveSettings({motionBlur:label==='On'});
   });
-  press(buttons, buttons.lastElementChild);
+  press(buttons, buttons.children[+settings.motionBlur]);
 }
 
 if (studio && document.documentElement.hasAttribute('data-lens')) {
@@ -80,7 +87,6 @@ if (studio && document.documentElement.hasAttribute('data-lens')) {
     <input id="aperture" class="wide" type="range" min="0" step="1" style="accent-color:#ffc36b;cursor:pointer">`;
   const group = section.querySelector('#dof');
   const stop = section.querySelector('input'), value = section.querySelector('output');
-  const stops = [1.2,1.4,1.6,1.8,2,2.2,2.5,2.8,3.2,3.5,4,4.5,5,5.6,6.3,7.1,8,9,10,11,13,14,16];
   const modes = ['off','poisson'];
   function update() {
     press(group, group.children[modes.indexOf(lensSettings.mode)]);
@@ -90,6 +96,7 @@ if (studio && document.documentElement.hasAttribute('data-lens')) {
   for (const [i,label] of ['Off','On'].entries()) add(group,label,() => {
     lensSettings.mode = modes[i];
     update();
+    saveSettings({dof:i===1});
   });
   stop.max = stops.length-1;
   stop.value = stops.indexOf(lensSettings.aperture);
@@ -97,6 +104,7 @@ if (studio && document.documentElement.hasAttribute('data-lens')) {
     lensSettings.aperture = stops[stop.valueAsNumber];
     lensSettings.mode = 'poisson';
     update();
+    saveSettings({dof:true,aperture:lensSettings.aperture});
   };
   update();
   panel.append(section);
@@ -158,7 +166,7 @@ function addFrameRate() {
   });
 }
 
-panel.open = innerWidth >= 760 && !studio;
+panel.open = studio ? settings.controls : innerWidth >= 760;
 panel.hidden = !input;
 if (input && studio) {
   const section = document.createElement('section');
@@ -172,7 +180,8 @@ if (input && studio) {
     if (info.textContent !== text) info.textContent = text;
   });
   panel.querySelector('summary').after(section);
-  addFrameRate();
+  if (settings.fps) addFrameRate();
+  panel.ontoggle = () => saveSettings({controls:panel.open});
   if (document.documentElement.hasAttribute('data-performance') && !new URLSearchParams(location.search).has('capture')) {
     import('./performance.js').catch(error => {
       console.error(error);
