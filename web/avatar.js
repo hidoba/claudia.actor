@@ -175,8 +175,7 @@ async function createRenderer(device) {
   if (!studio) sceneLayout.push(image(11), image(15));
   sceneLayout.push(image(12,'depth'), image(13), sampler(14,'non-filtering'),
     { binding: 16, visibility: VERTEX, texture: { sampleType: 'float' } });
-  const faceSize = studio && withGroom && document.documentElement.hasAttribute('data-performance')
-    ? (mobile ? 1024 : 2048) : 0;
+  const faceSize = dialogue ? (mobile ? 1024 : 2048) : 0;
   const pairLayout = [image(0), image(1)];
   const fillLayout = [image(0), image(1), image(2), image(3)];
   const bind = (entries, ...resources) => device.createBindGroup({ layout: device.createBindGroupLayout({ entries }),
@@ -541,7 +540,7 @@ async function createRenderer(device) {
     try {
       const { createLens, depthSource } = await import('./lens.js');
       sources.lens = depthSource(SAMPLES) + sources.lens;
-      if (document.documentElement.hasAttribute('data-performance')) {
+      if (dialogue) {
         // The fine facial hair and lashes share the groom's depth of
         // field layer. Group consecutive roots by ribbon resolution.
         const roots = new Float32Array(memory.buffer, avatar_buffer(ROOTS), avatar_buffer_len(ROOTS)/4);
@@ -582,7 +581,9 @@ async function createRenderer(device) {
       queue.writeBuffer(webcamFlag,0,new Uint32Array([Number(simulate)]));
     }
     const dof = lensSettings.mode !== 'off';
-    const focus = !!lens && !plate && (dof || simulate) && Math.max(width,height) > 1;
+    // The projected room and corner credit also use the lens composite,
+    // even when both optional camera effects are turned off.
+    const focus = !!lens && !plate && (dof || simulate || !!movement.macro?.warning) && Math.max(width,height) > 1;
     if (movement.macro && !plate) {
       uniforms[35] = movement.macro.time;
       if (movement.macro.warning) {
@@ -652,7 +653,7 @@ async function createRenderer(device) {
     commands[0] = encoder.finish();
     queue.submit(commands);
     // Copy before the browser presents and releases this WebGPU texture.
-    if (simulate) webcam.present(now,uniforms,hold,movement.macro);
+    if (simulate) webcam.present(now,uniforms,hold,movement.seekId);
   };
   if (groom) draw.hairTiming = groom.timing;
   if (groom) draw.capture = async () => {
@@ -735,7 +736,7 @@ export let guide; // buffer kind 7: leads his head and face
 export const beforeFrame = new Set(); // functions to call before each update with its time, such as one that writes the guide
 export const afterFrame = new Set(); // notified when the GPU finishes a submitted frame
 // A paused scrub can request a single new sample without restarting either clock.
-export const movement = { paused: false, sample: false, macro: null };
+export const movement = { paused: false, sample: false, macro: null, seekId: 0 };
 let last = 0;
 let capturing = false;
 export async function renderPortrait() {

@@ -197,6 +197,7 @@ function reset(smooth) {
     setState('returning');
     return;
   }
+  movement.seekId++;
   input[PLAYBACK] = input[PLAYHEAD] = 0;
   if (current.shot) {
     current.shot.time = 0;
@@ -209,6 +210,7 @@ function start() {
   const {voice} = current;
   if (!voice || voice.error) return;
   if (state==='ended' || voice.currentTime>=current.duration) {
+    movement.seekId++;
     voice.currentTime = 0;
   }
   entry = state==='idle' || state==='returning' || (entry && voice.currentTime<.3);
@@ -285,6 +287,7 @@ idleButton.onclick = () => {
 };
 revert.onclick = () => reset(true);
 seek.oninput = () => {
+  movement.seekId++;
   const pos = seek.valueAsNumber;
   const ended = pos>=current.duration;
   transition = undefined;

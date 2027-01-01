@@ -11,9 +11,10 @@ export function webcamSize(w,h) {
   return {width:even(w),height:even(h)};
 }
 
-export function callPreview(source,report) {
+export function callPreview(source,report,host=globalThis) {
+  const {document,performance,VideoEncoder,VideoDecoder,VideoFrame,OffscreenCanvas} = host;
   let encoder, decoder, display, output, scaled, input, closed = false;
-  let previousShot, lastTime, next = 0, serial = 0, discardBefore = 0;
+  let lastSeek, next = 0, serial = 0, discardBefore = 0;
   let width, height, refreshUntil = 0, keyFrame = true;
   const lastView = new Float32Array(16);
   const panel = document.querySelector('#panel');
@@ -51,13 +52,13 @@ export function callPreview(source,report) {
       bitrate:Math.max(180000,Math.round(720000*w*h/(1280*720))),
       bitrateMode:'constant',latencyMode:'realtime',hardwareAcceleration:'prefer-software'});
   }
-  function present(now,frame,hold,shot) {
+  function present(now,frame,hold,seekId) {
     if (closed) return;
     try {
-      const dt = frame[35]-lastTime;
-      lastTime = frame[35];
-      let cut = shot!==previousShot || dt<0 || dt>.15;
-      previousShot = shot;
+      // Only a transport discontinuity or a new image size invalidates
+      // the previous picture. A late render is still part of the shot.
+      let cut = seekId!==lastSeek;
+      lastSeek = seekId;
       if (source.width!==width || source.height!==height) {
         width = source.width;
         height = source.height;
@@ -103,7 +104,7 @@ export function callPreview(source,report) {
       keyFrame = false;
     } catch (error) { fail(error); }
   }
-  if (!globalThis.VideoEncoder || !globalThis.VideoDecoder || !globalThis.VideoFrame) {
+  if (!VideoEncoder || !VideoDecoder || !VideoFrame) {
     fail();
     return {present,close};
   }

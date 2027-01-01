@@ -10,7 +10,7 @@ This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 38 MB on iPhone and iPad and 41 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 41 MB on iPhone and iPad and 44 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |

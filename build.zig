@@ -100,6 +100,8 @@ pub fn build(b: *std.Build) void {
         const playback = b.addSystemCommand(&.{ "node", "studio/check_performance.mjs" });
         playback.addFileArg(wasm.getEmittedBin());
         test_step.dependOn(&playback.step);
+        const webcam = b.addSystemCommand(&.{ "node", "studio/check_webcam.mjs" });
+        test_step.dependOn(&webcam.step);
     }
     for (list(b, "core", ".zig")) |name| {
         const tests = b.addTest(.{ .name = name, .root_module = b.createModule(.{
