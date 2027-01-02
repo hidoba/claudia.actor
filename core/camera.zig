@@ -98,6 +98,7 @@ pub const Shot = struct {
     performance: bool = false,
     wide_light: bool = false,
     desk_light: bool = false,
+    skylight: ?[4]f32 = null,
     focus: Vec = pivot,
     // At positive distance, put focus on the optical axis instead of
     // preserving the orbit's off-centre film gate.
@@ -123,10 +124,14 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const inset = pull * pull * shot.bottom_inset;
     const distance = ratio / (1 - 1.25 * @max(0, inset - 0.1));
     const centre: Vec = .{ -5, -788, -97 };
-    const focus = shot.focus + scale(centre - shot.focus, pull);
+    // A user dolly on the recorded take recedes from the tracked point
+    // towards the standing figure. Keep the original framing at zoom 1.
+    const reveal = if (shot.skylight != null) std.math.clamp((shot.distance - 1260) / 4670, 0, 1) else pull;
+    const framing: Vec = if (shot.skylight != null) .{ -5, -940, -97 } else centre;
+    const focus = shot.focus + scale(framing - shot.focus, reveal);
     const c = rest.apply(shot.focus);
     const target: Vec = .{ c[0] * (1 - pull), c[1] * (1 - pull), c[2] * distance };
-    const far: f32 = if (wide) 14000 else 3000;
+    const far: f32 = if (wide or shot.skylight != null) 14000 else 3000;
     // The handheld close-up puts the lens about 160 mm from the face.
     // Give the nose, brows and bangs room in front of the focus target.
     const near: f32 = if (tracking) std.math.clamp(shot.distance - 100, 30, 300) else 300;
@@ -166,12 +171,17 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const t: Vec = @splat(sunny * sunny * (3 - 2 * sunny));
     frame.sun_color[0..3].* = sun_color + t * (sunny_color - sun_color);
     if (types.studio) {
-        studioFlash(frame, if (shot.desk_light) desk_flash else if (shot.wide_light) wide_flash else flash, pull);
-        if (shot.wide_light) frame.sun_color[0..3].* = .{ 1.71, 1.455, 1.174 };
-        if (shot.desk_light) frame.sun_color[0..3].* = .{ 1.905, 1.645, 1.457 };
+        if (shot.skylight) |key| {
+            studioPoint(frame, key[0..3].*);
+            frame.sun_color[0..3].* = scale(.{ 3.68, 5.08, 6.62 }, key[3]);
+        } else {
+            studioFlash(frame, if (shot.desk_light) desk_flash else if (shot.wide_light) wide_flash else flash, pull);
+            if (shot.wide_light) frame.sun_color[0..3].* = .{ 1.71, 1.455, 1.174 };
+            if (shot.desk_light) frame.sun_color[0..3].* = .{ 1.905, 1.645, 1.457 };
+        }
         // Restore the room on exit. The W components also drive the eyes,
         // exposure meter and shot selection, so leave those intact.
-        const room = if (shot.desk_light) &desk_room else if (shot.wide_light) &wide_room else &sh;
+        const room = if (shot.skylight != null) &cold_room else if (shot.desk_light) &desk_room else if (shot.wide_light) &wide_room else &sh;
         for (&frame.sh, room) |*out, rgb| out[0..3].* = rgb;
     }
     return view;
@@ -199,6 +209,18 @@ fn bounce(direction: Vec) [9]f32 {
         q * (x * x - y * y) / 2,
     };
 }
+
+// Blue-green skylight bouncing from the blinds and ceiling.
+const cold_room = blk: {
+    const panel = bounce(.{ -0.36, -0.32, 0.97 });
+    const ceiling = bounce(.{ -0.54, 0.72, 0.36 });
+    var room: [9][3]f32 = undefined;
+    for (&room, panel, ceiling) |*rgb, a, b| {
+        rgb.* = scale(.{ 0.292, 0.394, 0.501 }, a) + scale(.{ 0.309, 0.46, 0.594 }, b);
+    }
+    room[0] = @as(Vec, room[0]) + Vec{ 0.157, 0.219, 0.276 };
+    break :blk room;
+};
 
 // Near-axis desk bounce and a warm return from the ceiling on the left.
 // The window key stays fixed in the room as the actor leans towards us.
@@ -247,6 +269,26 @@ const sh = if (types.studio) [9][3]f32{
     .{ 0.048, 0.050, 0.067 }, .{ 0.039, 0.033, 0.027 }, .{ 0.030, 0.018, 0.019 },
     .{ 0.065, 0.038, 0.024 }, .{ 0.111, 0.090, 0.085 }, .{ 0.067, 0.054, 0.026 },
 };
+
+// A compact overhead light. Both shadow passes project from the
+// emitter itself, so the penumbra stays tight as the actor moves.
+fn studioPoint(frame: *types.Frame, at: Vec) void {
+    const centre: Vec = .{0,-88,-113};
+    const delta = at - centre;
+    const distance = @sqrt(dot(delta,delta));
+    const direction = normalize(delta);
+    const right = normalize(cross(.{0,0,-1}, direction));
+    const x = scale(right,1.0 / 350.0);
+    const y = scale(cross(direction,right),1.0 / 405.0);
+    const w = scale(direction,-1.0 / distance);
+    const z = scale(w,0.65+distance/1120);
+    inline for (0..3) |i| {
+        frame.sun_view_proj[4*i..][0..4].* = .{ x[i],y[i],z[i],w[i] };
+    }
+    frame.sun_view_proj[12..16].* = .{ -dot(x,centre),-dot(y,centre),0.65-dot(z,centre),1-dot(w,centre) };
+    const lamp = normalize(at);
+    frame.sun_dir = .{ lamp[0],lamp[1],lamp[2],@sqrt(dot(at,at)) };
+}
 
 /// Keep the flash and its shadow volume fixed on the studio stage.
 fn studioFlash(frame: *types.Frame, at: Vec, wide: f32) void {

@@ -1,3 +1,5 @@
+import {edits, fps as shotRate} from './cold.js';
+
 // Fitted GNM Body 4 joint centres in the same eye-centred millimetres as
 // the portrait. The first pivot is on the humerus at the end of the collar.
 export const joints = [
@@ -33,12 +35,13 @@ export function link(out,side,level,pitch,yaw,roll) {
 // Sampling uses the actual animation clocks. There is no state to reset
 // after a pause, a seek, a slow frame or an orbit back into the wide shot.
 export function createArms(bytes) {
-  const [magic,fps,idleCount,welcomeCount,roomCount] = new Uint32Array(bytes,0,5);
-  const keys = new Int16Array(bytes,20);
-  if (magic!==0x314d5241 || fps!==24 || !idleCount || !welcomeCount || !roomCount ||
-      keys.length!==(idleCount+welcomeCount+roomCount)*channels) throw Error('Invalid arm tracks');
+  const [magic,fps,idleCount,welcomeCount,roomCount,coldCount] = new Uint32Array(bytes,0,6);
+  const keys = new Int16Array(bytes,24);
+  if (magic!==0x324d5241 || fps!==24 || !idleCount || !welcomeCount || !roomCount || !coldCount ||
+      keys.length!==(idleCount+welcomeCount+roomCount+coldCount)*channels) throw Error('Invalid arm tracks');
   const out = new Float32Array(9*16);
   const angles = new Float32Array(channels);
+  const cuts=[...edits,coldCount];
   function sample(start,n,t,loop,weight) {
     const f = loop ? t%n : Math.min(n-1,Math.max(0,t));
     const i = Math.floor(f), u = f-i;
@@ -53,14 +56,29 @@ export function createArms(bytes) {
       angles[j] = weight===1 ? v/precision : angles[j]+(v/precision-angles[j])*weight;
     }
   }
-  return (rig,idleTime,playhead,amount,roomTime) => {
-    if (roomTime!=null) sample(idleCount+welcomeCount,roomCount,roomTime*fps,false,1);
-    else {
+  return (rig,idleTime,playhead,amount,shotTime,cold=false) => {
+    if (cold) {
+      const t=Math.max(0,Math.min(coldCount-1,shotTime*shotRate));
+      let start=0;
+      for(const end of cuts){
+        if(t < end-.5 || end===coldCount){
+          sample(idleCount+welcomeCount+roomCount+start,end-start,t-start,false,1);
+          break;
+        }
+        start=end;
+      }
+    } else if (shotTime!=null) {
+      sample(idleCount+welcomeCount,roomCount,shotTime*fps,false,1);
+    } else {
       if (amount<1) sample(0,idleCount,idleTime*fps,true,1);
       if (amount>0) sample(idleCount,welcomeCount,playhead,false,amount);
     }
     out.set(rig);
-    for (let i=0; i<6; i++) link(out,i%2,i>>1,angles[3*i],angles[3*i+1],angles[3*i+2]);
+    // The upper-arm rotation is measured directly in Cold Light.
+    // Carry it across the upper mesh seam without a second rotation
+    // halfway along the humerus. Elbows and wrists retain their own pivots.
+    if (cold) out.set(rig.subarray(16,48),48);
+    for (let i=cold ? 2 : 0; i<6; i++) link(out,i%2,i>>1,angles[3*i],angles[3*i+1],angles[3*i+2]);
     return out;
   };
 }

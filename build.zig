@@ -52,7 +52,7 @@ pub fn build(b: *std.Build) void {
     if (room) {
         _ = site.addCopyFile(swing.?, "swing.bin");
         _ = site.addCopyFile(b.path("studio/shaders/body.wgsl"), "shaders/body.wgsl");
-        for ([_][]const u8{ "arms.js", "body.js", "body.bin", "warning-room.png", "warning-light.bin", "warning.wav", "warning.js", "warning-track.js" }) |file| {
+        for ([_][]const u8{ "arms.js", "body.js", "body.bin", "warning-room.png", "warning-light.bin", "warning.wav", "cold-window.jpg", "cold.wav", "warning.js", "warning-track.js", "cold.js", "cold-track.js" }) |file| {
             _ = site.addCopyFile(b.path(b.fmt("studio/{s}", .{file})), file);
         }
     }
@@ -128,7 +128,7 @@ fn armTracks(b: *std.Build, wasm: std.Build.LazyPath) std.Build.LazyPath {
     const bake = b.addSystemCommand(&.{"node"});
     bake.addFileArg(b.path("studio/pack-arms.mjs"));
     bake.addFileArg(wasm);
-    for ([_][]const u8{ "arms.js", "expressions.bin", "idle.js", "warning.js", "warning-track.js", "lens.js" }) |file| {
+    for ([_][]const u8{ "arms.js", "expressions.bin", "idle.js", "warning.js", "warning-track.js", "cold.js", "cold-track.js", "lens.js" }) |file| {
         bake.addFileInput(b.path(b.fmt("studio/{s}", .{file})));
     }
     return bake.addOutputFileArg("swing.bin");

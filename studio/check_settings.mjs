@@ -3,6 +3,9 @@ import { cameraParams, readSettings, settingsURL, stops } from './settings.js';
 
 const base = 'https://claudia.actor/demo?other=kept#view';
 const defaults = readSettings('');
+assert.equal(defaults.sequence,'welcome');
+assert.equal(readSettings('?sequence=bad').sequence,'welcome');
+assert.equal(readSettings('?sequence=COLD&mode=warning').sequence,'cold');
 assert.equal(defaults.strands, undefined);
 assert.equal(defaults.webcam, false);
 assert.equal(defaults.motionBlur, true);
@@ -25,6 +28,8 @@ assert.deepEqual(camera,{yaw:90,pitch:-30,zoom:1.75,panY:.12});
 const choices = {sequence:'room', time:2.375, autoplay:false, webcam:true, motionBlur:false,
   dof:false, aperture:2.8, hairAA:'high', hairResolution:'native', strands:30, controls:true,
   fps:false, idle:false, ...camera};
+const cold = {...choices,sequence:'cold',time:8.6,zoom:.16};
+assert.deepEqual(readSettings(settingsURL(base,cold).search),cold);
 const url = settingsURL(base,choices);
 assert.deepEqual(readSettings(url.search),choices);
 assert.equal(settingsURL(url,{...defaults,time:null,autoplay:null,strands:null}).href,base);

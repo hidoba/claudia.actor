@@ -64,7 +64,7 @@ export async function loadBody(device,load) {
       }
       const depth = parts.map(p=>({...p,pipeline:shadowPipeline}));
       let active = false;
-      return (encoder,visible,refresh,idleTime,playhead,amount,roomTime) => {
+      return (encoder,visible,refresh,idleTime,playhead,amount,shotTime,cold) => {
         if (active !== visible) {
           if (visible) {
             opaque.push(...parts);
@@ -77,7 +77,7 @@ export async function loadBody(device,load) {
           refresh = true;
         }
         if (!active || !refresh) return;
-        queue.writeBuffer(pose,0,swing(rig,idleTime,playhead,amount,roomTime));
+        queue.writeBuffer(pose,0,swing(rig,idleTime,playhead,amount,shotTime,cold));
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);
         pass.setBindGroup(0,group);

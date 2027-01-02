@@ -235,14 +235,19 @@ fn uncovered(g: vec4f) -> f32 {
   return (1.-g.y)*(1.-g.w);
 }
 fn gather(uv: vec2f,r: f32,hairLayer: bool,center: vec4f, aperture: ptr<function,vec2f>) -> vec4f {
+  // A small diffusion footprint remains at the focal plane. Scale it
+  // with the capture height, including supersampling. Filter premultiplied
+  // colour and coverage together, before compositing the fixed plate.
+  let height = select(0.,frame.viewport.y,cold_light() && frame.optics.z > 0.);
+  let soft = log2(max(1.,height/787.));
   var base: vec4f;
-  if (hairLayer) { base = textureSampleLevel(skin,samp,uv,0.); }
-  else { base = textureSampleLevel(scene,samp,uv,0.); }
-  if (abs(r)<=2.) {
+  if (hairLayer) { base = textureSampleLevel(skin,samp,uv,soft); }
+  else { base = textureSampleLevel(scene,samp,uv,soft); }
+  if (abs(r)<=2.*exp2(soft)) {
     (*aperture).y = max((*aperture).y,uncovered(center));
     return base;
   }
-  let lod = clamp(log2(abs(r)/8.),0.,f32(textureNumLevels(field)-1u));
+  let lod = clamp(log2(abs(r)/8.),soft,f32(textureNumLevels(field)-1u));
   let footprint = 2.*exp2(lod);
   let step = sqrt(max(0.,r*r-footprint*footprint))*frame.viewport.zw;
   var sum = base;
@@ -301,6 +306,43 @@ fn room_uv(uv:vec2f) -> vec2f {
   return xy/(dot(b.zw,uv)+1.);
 }
 
+struct WindowProjection {
+  origin: vec4f,    // recorded eye position, distance to wall (mm)
+  right: vec4f,     // recorded pixel basis and top rail X
+  down: vec4f,      // recorded pixel basis and rail slope
+  forward: vec4f,   // optical axis and louver Y
+  slats: vec4f,     // horizontal slope and vertical separation
+}
+@group(2) @binding(6) var<uniform> wall_pose: WindowProjection;
+
+fn window_plate(ray:vec3f) -> vec3f {
+  // Intersect the actual viewing ray with the photographed window plane.
+  // This includes orbit and dolly even when playback is paused. No part
+  // of the foreground, including hair velocity, contributes to the UV.
+  let w=wall_pose;
+  let incidence=dot(ray,w.forward.xyz);
+  let offset=frame.camera.xyz-w.origin.xyz;
+  let depth=w.origin.w;
+  let distance=(depth-dot(offset,w.forward.xyz))/max(.05,incidence);
+  let hit=(offset+distance*ray)/depth;
+  let pixel=vec2f(481.,360.)+vec2f(dot(hit,w.right.xyz),dot(hit,w.down.xyz));
+  let dx=pixel.x-46.;
+  // Register the frame and two adjacent slats. Account for the slight
+  // perspective taper at the far end of each horizontal blind.
+  let scale=169./w.slats.y;
+  let rail=w.right.w+pixel.y*w.down.w;
+  let x=689.+(pixel.x-rail)*scale;
+  let base=pixel.y-w.forward.w-w.slats.x*dx;
+  let fan=clamp(1.-dx*.000104,.82,1.12);
+  let y=207.+.023*(clamp(x,0.,660.)-46.)+base*scale/fan;
+  let uv=vec2f(x,y)/vec2f(962.,720.);
+  let photo=textureSampleLevel(room_texture,samp,uv,0.).rgb;
+  // Beyond the photographed wall, fade to the surrounding blue room.
+  let edge=max(abs(uv-vec2f(.21,.5))-vec2f(.82,.5),vec2f(0.));
+  let coverage=(1.-smoothstep(.03,.31,length(edge)))*smoothstep(.08,.38,incidence);
+  return mix(vec3f(.656,.738,.797),photo,coverage);
+}
+
 // Soften small skin detail in linear light before compositing the hair.
 // Keep the eyes, strong edges, silhouettes and already defocused areas.
 fn webcam_skin(uv:vec2f,body:vec4f,defocus:f32) -> vec4f {
@@ -320,7 +362,9 @@ fn webcam_skin(uv:vec2f,body:vec4f,defocus:f32) -> vec4f {
   let g = textureLoad(field,at,0);
   let info = textureSampleLevel(soft_radius,samp,uv,0.);
   let r = mix(info.xy,radii(g),smoothstep(vec2f(.01),vec2f(.8),g.yw));
-  let t = smoothstep(vec2f(.55),vec2f(2.),abs(r));
+  let frost = select(0.,.94*smoothstep(0.,670.,frame.viewport.y),
+                     cold_light() && frame.optics.z > 0.);
+  let t = vec2f(frost)+(1.-frost)*smoothstep(vec2f(.55),vec2f(2.),abs(r));
   var body = mix(textureLoad(scene,at,0),textureSampleLevel(soft_body,samp,uv,0.),t.x);
   if (webcam_enabled != 0u && body.a>.91) { body = webcam_skin(uv,body,t.x); }
   let visible = mix(textureLoad(skin,at,0),textureSampleLevel(soft_hair,samp,uv,0.),t.y);
@@ -337,7 +381,7 @@ fn webcam_skin(uv:vec2f,body:vec4f,defocus:f32) -> vec4f {
   let overlap = smoothstep(0.,.12,min(body.a,visible.a))*min(t.x,t.y);
   let alpha = mix(layer.a,max(layer.a,1.-info.w),overlap);
   var light = layer.rgb*(alpha/max(.000001,layer.a));
-  if (frame.sh[7].w < -2.5) {
+  if (desk_light()) {
     let dims = vec2f(textureDimensions(room_texture));
     let gate = vec2f(640.,360.);
     var wall = vec3f(0.);
@@ -353,6 +397,24 @@ fn webcam_skin(uv:vec2f,body:vec4f,defocus:f32) -> vec4f {
       result = result*(1.-ink.a)+ink.rgb;
     }
     return vec4f(result,1.);
+  }
+  if (cold_light()) {
+    let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let rows=transpose(frame.view_proj);
+    let ray=normalize(cross(rows[1].xyz-ndc.y*rows[3].xyz,rows[0].xyz-ndc.x*rows[3].xyz));
+    var wall=window_plate(ray);
+    if (length(frame.camera.xyz)>2500.) {
+      let ground=studio_floor(vec3f(0.),ray,dot(uv-.5,uv-.5));
+      let white=studio_floor(vec3f(1.),ray,dot(uv-.5,uv-.5));
+      let coverage=saturate(1.-(white.r-ground.r));
+      let tile=display_light(p,ground/max(.0001,coverage)).rgb;
+      wall=mix(wall,tile*vec3f(.88,.96,1.02),coverage);
+    }
+    let subject = display_light(p,light/max(.0001,alpha)).rgb;
+    let luma=dot(subject,vec3f(.21,.72,.07));
+    let shoulder=.061*smoothstep(.57,.905,luma);
+    let grade = subject*vec3f(.997,.99,.976)+vec3f(.022,.02,.038)+shoulder*vec3f(.76,.92,1.12);
+    return vec4f(mix(wall,grade,saturate(alpha)),1.);
   }
   if (alpha<1.) {
     let ndc = uv*vec2f(2.,-2.)+vec2f(-1.,1.);

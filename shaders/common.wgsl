@@ -39,14 +39,26 @@ fn incident(delta: vec3f, reference2: f32) -> IncidentLight {
   let d2 = max(dot(delta,delta), 1.);
   return IncidentLight(delta * inverseSqrt(d2), reference2 / d2);
 }
+// Directed takes share the stage. My room uses the desk lamp, Cold Light
+// uses a moving point source. Other negative values are close-up cameras.
+fn desk_light() -> bool { return frame.sh[7].w == -3.; }
+fn cold_light() -> bool { return frame.sh[7].w == -4.; }
+// Cool return from the upper left window behind the actor. A broad
+// reflection, contributing to the sky on the side opposite the key.
+fn cold_window(pos: vec3f) -> IncidentLight {
+  return incident(vec3f(-612.,764.,-390.)-pos, 1000.*1000.);
+}
+const window_rgb=vec3f(.76,1.22,1.61);
 fn key_at(pos: vec3f) -> IncidentLight {
+  if (cold_light()) { return incident(frame.sun_dir.xyz*frame.sun_dir.w-pos,620.*620.); }
   if (frame.sh[6].w <= 0.) { return IncidentLight(frame.sun_dir.xyz, 1.); }
   return incident(frame.sun_dir.xyz * frame.sun_dir.w - pos, frame.sh[6].w);
 }
 // Move the small studio lamp to the near cheek side for Wide only.
 // Skin and corneal reflections use the same position and 0.82 m meter.
 fn catch_at(pos: vec3f) -> IncidentLight {
-  if (STUDIO && frame.sh[7].w < -2.5) { return incident(vec3f(-305.,45.,825.) - pos, 820.*820.); }
+  if (STUDIO && cold_light()) { return incident(vec3f(-165.,480.,683.) - pos, 820.*820.); }
+  if (STUDIO && desk_light()) { return incident(vec3f(-305.,45.,825.) - pos, 820.*820.); }
   let lamp = select(vec3f(38.131,113.325,751.316),vec3f(-1050.,-37.,-114.),STUDIO && frame.sh[7].w < -1.5);
   return incident(lamp - pos, 820. * 820.);
 }
@@ -73,8 +85,17 @@ fn eye_crop() -> f32 {
   return smoothstep(5.4,6.42,t)*(1.-smoothstep(9.32,10.52,t));
 }
 fn face_scale() -> f32 { return 2.+5.*eye_crop(); }
+fn light_ndc(pos: vec3f) -> vec4f {
+  let p=frame.sun_view_proj*vec4f(pos,1.);
+  return select(p,p/p.w,cold_light());
+}
 fn face_clip(pos: vec3f) -> vec4f {
   let center = mix(frame.eye[0].xyz,frame.eye[1].xyz,.5+.5*eye_crop());
+  if (cold_light()) {
+    let c=light_ndc(center);
+    let p=light_ndc(pos);
+    return vec4f((p.xy-c.xy)*face_scale(),p.z,1.);
+  }
   let p = frame.sun_view_proj * vec4f(pos-center,0.);
   return vec4f(face_scale()*p.xy,(frame.sun_view_proj * vec4f(pos,1.)).z,1.);
 }

@@ -92,6 +92,7 @@ const performances = document.documentElement.hasAttribute('data-performance');
 export const studioAudio = performances && load('performance.wav').catch(() => null);
 const dialogue = performances && withGroom && document.documentElement.hasAttribute('data-room');
 export const roomAudio = dialogue && load('warning.wav').catch(() => null);
+export const coldAudio = dialogue && load('cold.wav').catch(() => null);
 export let idleSampler;
 let track, macroFocus;
 let idleTime = 0;
@@ -401,7 +402,19 @@ async function createRenderer(device) {
   }
   const screenResources = byBinding.slice(0,12);
   if (webcamFlag) screenResources[17] = {buffer:webcamFlag};
-  const screenBindings = bind(screenLayout, ...screenResources);
+  const roomBindings = bind(screenLayout, ...screenResources);
+  let coldBindings, screenBindings = roomBindings;
+  if (dialogue) {
+    // Reuse the room texture slot so both sets fit the device's binding limit.
+    const wall = await createImageBitmap(await load('cold-window.jpg'));
+    const size = [wall.width,wall.height];
+    const texture = device.createTexture({label:'Cold Light window',size,format:'rgba8unorm',
+      usage:TEXTURE_BINDING|COPY_DST|RENDER_ATTACHMENT});
+    queue.copyExternalImageToTexture({source:wall},{texture},size);
+    wall.close();
+    screenResources[11] = texture.createView();
+    coldBindings = bind(screenLayout, ...screenResources);
+  }
 
   // Passes
   const opaque = [], tears = [];
@@ -584,7 +597,7 @@ async function createRenderer(device) {
     document.documentElement.toggleAttribute('data-lens',!!lens);
   }
   for (const worker of workers.splice(0)) worker.terminate();
-  let posed = false, previousMacroTime;
+  let posed = false, previousMacroTime, previousShot;
   const draw = (plate = null, now = performance.now(), hold = false, supersample = 1) => {
     const refresh = !hold || !posed;
     if (!plate && (canvas.width !== width || canvas.height !== height)) resize();
@@ -593,17 +606,21 @@ async function createRenderer(device) {
       webcamActive = simulate;
       queue.writeBuffer(webcamFlag,0,new Uint32Array([Number(simulate)]));
     }
+    const shot = movement.macro;
+    const cold = !!shot?.cold;
+    const cut = shot !== previousShot || !!shot?.crossedEdit?.(previousMacroTime,shot.time);
+    screenBindings = cold ? coldBindings : roomBindings;
     const dof = lensSettings.mode !== 'off';
     // The projected room and corner credit also use the lens composite,
     // even when both optional camera effects are turned off.
-    const focus = !!lens && !plate && (dof || simulate || !!movement.macro?.warning) && Math.max(width,height) > 1;
+    const focus = !!lens && !plate && (dof || simulate || cold || !!shot?.warning) && Math.max(width,height) > 1;
     if (movement.macro && !plate) {
       uniforms[35] = movement.macro.time;
-      if (movement.macro.warning) {
+      if (cold || shot.warning) {
         uniforms[106] = Math.min(1,2.5*guide[15]);
         uniforms[107] = Math.min(1,Math.max(0,(guide[37]+guide[38])*.59-.16));
       }
-      uniforms[95] = movement.macro.warning ? -3 : movement.macro.wide ? -2 : -1; // directed lighting, frame.sh[7].w
+      uniforms[95] = cold ? -4 : shot.warning ? -3 : movement.macro.wide ? -2 : -1; // directed lighting, frame.sh[7].w
       opening = false;
     }
     if (groom && refresh) {
@@ -612,9 +629,10 @@ async function createRenderer(device) {
       const time = movement.macro?.time;
       if (time !== undefined || previousMacroTime !== undefined) {
         const dt = time-previousMacroTime;
-        cutPose[16] = dt >= 0 && dt < .25 ? dt : -1;
+        cutPose[16] = !cut && dt >= 0 && dt < .25 ? dt : -1;
       }
       previousMacroTime = time;
+      previousShot = shot;
     }
     // At infinite f-number the circle of confusion is zero. Keep the
     // subject and hair layers available for webcam filtering with DOF off.
@@ -641,11 +659,11 @@ async function createRenderer(device) {
     const encoder = device.createCommandEncoder();
     // Skip the hidden geometry at portrait distance and in the directed room.
     const wide = input[4] < .93 || Math.abs(input[3]) > .12 || input[input.length-1] < -.02;
-    poseBody?.(encoder,wide && !plate && !movement.macro,refresh,idleTime,input[13],input[12],movement.macro?.time);
+    poseBody?.(encoder,!plate && (cold || (wide && !shot)),refresh,idleTime,input[13],input[12],shot?.time,cold);
     if (refresh) poseFibres?.(encoder);
     groom?.light(encoder);
     if (faceSize) faceShadows(encoder, !!movement.macro && !plate);
-    const moving = motion?.prepare(encoder, plate, drawScreen, !!movement.macro, supersample, simulate);
+    const moving = motion?.prepare(encoder, plate, drawScreen, !!shot, supersample, simulate, cut);
     for (let i = 0; i < passes.length; i++) {
       let render = passes[i][1];
       if (i === passes.length - 1) {
@@ -713,7 +731,7 @@ const FOLLOW = 20, GLIDE = 5, RETURN = 0.7; // per second
 const pointers = new Map(); // that hold the head
 const clampPitch = pitch => Math.min(0.6, Math.max(-0.6, pitch));
 export const view = { yaw: 0, pitch: 0, zoom: 1, panY: 0 };
-if (studio && !(dialogue && settings.sequence === 'room')) {
+if (studio && !(dialogue && settings.sequence !== 'welcome')) {
   view.yaw = settings.yaw * Math.PI/180;
   view.pitch = settings.pitch * Math.PI/180;
   view.zoom = dialogue ? settings.zoom : Math.max(.91,settings.zoom);

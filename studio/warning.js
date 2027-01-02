@@ -86,6 +86,7 @@ export function sample(time,input,track,guide) {
   input.set([get(0),get(1),get(2)*zoom/1170],2);
   input[12] = 0;
   for(let k=0;k<5;k++) track[k] = get(3+k);
+  track.fill(0,5); // Clear the overhead key on return from Cold Light.
   track[0] /= 1.027*zoom;
   track[1] /= zoom;
   for(let k=0;k<136;k++) guide[k] = a[9+k]+t*(b[9+k]-a[9+k]);

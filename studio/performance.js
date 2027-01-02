@@ -1,6 +1,6 @@
-// The studio idle and the two recordings share one transport. An audio
+// The studio idle and all three recordings share one transport. An audio
 // element owns each recording's clock, even when the display drops frames.
-import { beforeFrame, input, movement, studioAudio, roomAudio, view } from './avatar.js';
+import { beforeFrame, input, movement, studioAudio, roomAudio, coldAudio, view } from './avatar.js';
 import { cameraParams, readSettings, saveSettings } from './settings.js';
 
 const settings = readSettings();
@@ -11,13 +11,17 @@ const sequences = [{
   idle:true, duration:10, voice:voice(await studioAudio),
 }];
 if (roomAudio) {
-  const {sample,duration,apertureScale} = await import('./warning.js');
-  const shot = {sample,duration,apertureScale,time:0,warning:true};
+  const [room,cold] = await Promise.all([import('./warning.js'),import('./cold.js')]);
+  const roomShot = { ...room, time:0, warning:true };
+  const coldShot = { ...cold, time:0, cold:true };
   sequences.push({
     id:'room', name:'My room', line:'I was trying to warn',
-    idle:false, duration, voice:voice(await roomAudio), shot,
+    idle:false, duration:room.duration, voice:voice(await roomAudio), shot:roomShot,
+  }, {
+    id:'cold', name:'Cold Light', line:'Under the skylight',
+    idle:false, duration:cold.duration, voice:voice(await coldAudio), shot:coldShot,
   });
-  enableOrbit(shot);
+  enableOrbit([roomShot,coldShot]);
 }
 
 // Local media URLs keep seeks independent of server byte-range support.
@@ -70,10 +74,13 @@ bar.innerHTML = `
 #performance [role=status]:empty{display:none}
 #performance :focus-visible,#performance .picker:focus-within{outline:2px solid var(--peach);outline-offset:1px}
 html[data-dialogue] canvas{width:min(100vw,177.777778vh);height:min(100vh,56.25vw);margin:auto}
-#reset-view{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#171412e6;color:#ffdfb4;border:1px solid #fff2;padding:7px 13px;border-radius:20px;cursor:pointer;font:600 12px/1.3 system-ui;z-index:1}
-html:not([data-dialogue]) #reset-view{display:none}
+html[data-cold] canvas{width:min(100vw,133.611111vh);height:min(100vh,74.844075vw)}
+#camera-views{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;gap:6px;z-index:1}
+#camera-views button{background:#171412e6;color:#ffdfb4;border:1px solid #fff2;padding:7px 13px;border-radius:20px;cursor:pointer;font:600 12px/1.3 system-ui;z-index:1}
+html:not([data-dialogue]) #camera-views,html:not([data-cold]) #full-body{display:none}
+@media(max-width:440px){#camera-views{flex-direction:column;align-items:center}}
 #panel{z-index:2}
-@media(pointer:coarse){#reset-view{min-height:40px}}
+@media(pointer:coarse){#camera-views button{min-height:40px}}
 @media(max-width:1250px){html[data-portrait=claudia] #performance{bottom:calc(88px + env(safe-area-inset-bottom))}}
 @media(max-width:590px){
   #performance{display:grid;grid-template-columns:1fr auto 40px;gap:3px 8px;max-width:400px;border-radius:24px;padding-bottom:3px}
@@ -233,6 +240,7 @@ function selectSequence(sequence, initial = {}) {
   picker.value = current.id;
   const {name,line,shot,idle,duration,voice} = current;
   document.documentElement.toggleAttribute('data-dialogue',!!shot);
+  document.documentElement.toggleAttribute('data-cold',!!shot?.cold);
   movement.macro = shot ?? null;
   bar.querySelector('.name').textContent = name;
   bar.querySelector('.line').textContent = line;
@@ -242,7 +250,7 @@ function selectSequence(sequence, initial = {}) {
   total.textContent = ' / '+stamp(duration);
   elapsed.textContent = '';
   reset(false);
-  if (shot && (initial.yaw || initial.pitch)) shot.setView(initial);
+  if (shot && (initial.yaw || initial.pitch || initial.zoom)) shot.setView(initial);
   play.disabled = seek.disabled = !voice || !!voice.error;
   if (play.disabled) {
     status.textContent = 'Could not load this recording.';
@@ -338,7 +346,7 @@ selectSequence(sequences.find(sequence => sequence.id===settings.sequence) ?? se
 
 // Keep the viewer's orbit separate from both the captured camera track and
 // the studio portrait. The core can reframe a paused pose without resampling it.
-function enableOrbit(shot) {
+function enableOrbit(shots) {
   const canvas = document.querySelector('canvas');
   const home = document.createElement('button');
   home.id = 'reset-view';
@@ -346,52 +354,82 @@ function enableOrbit(shot) {
   home.textContent = 'Reset view';
   home.title = 'Return to the recorded camera angle';
   home.hidden = true;
-  document.body.append(home);
-  const sample = shot.sample;
-  let yaw = 0, pitch = 0, drag;
-  shot.sample = (time, controls, track, guide) => {
-    const focus = sample(time, controls, track, guide);
-    if (!yaw && !pitch) return focus;
+  const views=document.createElement('div'), wide=document.createElement('button');
+  views.id='camera-views';
+  wide.type='button';
+  wide.id='full-body';
+  views.append(wide,home);
+  document.body.append(views);
+  let yaw = 0, pitch = 0, zoom=1, drag;
+  function refreshView(){
+    wide.textContent=zoom < .24 ? 'Recorded shot' : 'Full body';
+    home.hidden = !yaw && !pitch && (zoom===1 || zoom===.16);
+  }
+  function orbit(focus, controls, track) {
+    if (!yaw && !pitch && zoom===1) return focus;
+    const pull = Math.max(0,(1/zoom-1)/5.25);
+    track[3]=zoom>1 ? track[3]/zoom : track[3]*(1-pull)+6600*pull;
+    // Once fully out, inspect both arms from a steady waist-centred orbit.
+    controls[2]*=1-pull;
+    controls[3]*=1-pull;
+    track[4]*=1-pull;
     controls[2] += yaw;
     controls[3] += pitch;
     // Let the lens follow the nearer eye or the back of the bob as we turn.
     return undefined;
-  };
-  shot.setView = angles => {
-    yaw = angles.yaw * Math.PI/180;
-    pitch = angles.pitch * Math.PI/180;
-    home.hidden = !yaw && !pitch;
-  };
-  shot.resetView = () => {
-    if (movement.macro !== shot) return;
-    drag = undefined;
-    shot.setView({yaw:0,pitch:0});
-  };
-  function resetView() {
-    if (movement.macro !== shot) return;
-    shot.resetView();
-    saveSettings(cameraParams({yaw,pitch}));
   }
+  for (const shot of shots) {
+    const sample = shot.sample;
+    shot.sample = (time, controls, track, guide) =>
+      orbit(sample(time,controls,track,guide),controls,track);
+    shot.setView = angles => {
+      yaw = angles.yaw * Math.PI/180;
+      pitch = angles.pitch * Math.PI/180;
+      zoom = shot.cold ? Math.min(1.7,angles.zoom??1) : 1;
+      refreshView();
+    };
+    shot.resetView = () => {
+      drag = undefined;
+      shot.setView({yaw:0,pitch:0});
+    };
+  }
+  function resetView() {
+    if (!movement.macro) return;
+    movement.macro.resetView();
+    saveSettings(cameraParams());
+  }
+  wide.onclick = () => {
+    if (zoom < .24) return resetView();
+    zoom=.16;
+    refreshView();
+    saveSettings(cameraParams({yaw,pitch,zoom}));
+  };
+  canvas.addEventListener('wheel', event => {
+    if (!movement.macro?.cold) return;
+    zoom = Math.min(1.7,Math.max(.16,zoom*Math.exp(-event.deltaY*(event.ctrlKey ? .01 : .002))));
+    refreshView();
+    saveSettings(cameraParams({yaw,pitch,zoom}));
+  },{passive:true});
   home.onclick = resetView;
   canvas.addEventListener('dblclick', resetView);
   canvas.addEventListener('pointerdown', event => {
-    if (movement.macro !== shot || !event.isPrimary || event.button !== 0) return;
+    if (!movement.macro || !event.isPrimary || event.button !== 0) return;
     canvas.setPointerCapture(event.pointerId);
     drag = event;
   });
   canvas.addEventListener('pointermove', event => {
-    if (movement.macro !== shot || drag?.pointerId !== event.pointerId) return;
+    if (!movement.macro || drag?.pointerId !== event.pointerId) return;
     const gain = Math.PI / Math.min(640, canvas.clientWidth);
     yaw = (yaw + (event.clientX - drag.clientX) * gain) % (2 * Math.PI);
     pitch = Math.max(-.6, Math.min(.6, pitch + (event.clientY - drag.clientY) * gain));
     drag = event;
-    home.hidden = !yaw && !pitch;
+    refreshView();
   });
   for (const type of ['pointerup','pointercancel','lostpointercapture']) {
     canvas.addEventListener(type, event => {
       if (event.pointerId !== drag?.pointerId) return;
       drag = undefined;
-      if (movement.macro === shot) saveSettings(cameraParams({yaw,pitch}));
+      if (movement.macro) saveSettings(cameraParams({yaw,pitch,zoom}));
     });
   }
 }

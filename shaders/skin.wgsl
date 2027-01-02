@@ -491,8 +491,8 @@ fn foldEdge(side: u32, u: f32) -> f32 {
     // Where the sun skims the skin, every ridge shades the slope behind it.
     let ridge = smoothstep(0.0, 1.4, nl / (max(level, 0.0) + 0.08));
     shadow = shadow_at(in.pos, ng, .68*max(creaseFade,upperLid));
-    var light = mix(shadow, 1., select(0., .45 * smoothstep(.69,.78,atlas.y), STUDIO));
-    if (frame.sh[7].w < -2.5) {
+    var light = mix(shadow, 1., select(0., .45 * smoothstep(.69,.78,atlas.y), STUDIO && !cold_light()));
+    if (desk_light()) {
       let body = smoothstep(92.,120.,frame.eye[0].y-in.pos.y);
       if (body>0.) {
         collarLight = desk_shadow(in.pos,ng);
@@ -515,7 +515,7 @@ fn foldEdge(side: u32, u: f32) -> f32 {
   var diffuse = (lit * nl + ambient(toward) * bounce) * (1.0 - mirror.x * clear);
   // Sun shining through ears and nostrils. The shadow map knows how far the light has traveled inside, or that the head is in the way.
   if (in.ao_thickness.y < 12.0) {
-    let clip = frame.sun_view_proj * vec4f(in.pos, 1.0);
+    let clip = light_ndc(in.pos);
     var entry = textureLoad(shadow_map, vec2i((clip.xy * vec2f(0.5, -0.5) + 0.5) * 2048.0), 0);
     var transmission = 1.;
     if (STUDIO && frame.sh[7].w < 0.) {
@@ -529,7 +529,8 @@ fn foldEdge(side: u32, u: f32) -> f32 {
         transmission = 1.-textureSampleLevel(fringe_opacity,samp,uv,0.).x;
       }
     }
-    let depth_per_mm = length(vec3f(frame.sun_view_proj[0].z, frame.sun_view_proj[1].z, frame.sun_view_proj[2].z));
+    let depth_per_mm = select(length(vec3f(frame.sun_view_proj[0].z, frame.sun_view_proj[1].z, frame.sun_view_proj[2].z)),
+                              max(1.e-6,abs(light_ndc(in.pos+l).z-clip.z)), cold_light());
     let mm = max(max((clip.z - entry) / depth_per_mm, in.ao_thickness.y), 0.0);
     diffuse += transmission * frame.sun_color.rgb * key.gain * exp(-mm * vec3f(0.3, 0.6, 1.2)) * (0.28 - 0.28 * dot(ng, l));
   }
@@ -640,7 +641,21 @@ fn foldEdge(side: u32, u: f32) -> f32 {
     relief *= 1.-.19*vestibule;
     diffuse *= 1. + profile*lip*vec3f(.04,-.10,-.13);
     if (frame.sh[7].w < 0.) {
-      if (frame.sh[7].w < -2.5) {
+      if (cold_light()) {
+        // Diffuse sky, cool floor bounce and the same hard key as the groom.
+        let panel=incident(vec3f(-153.,46.,346.)-in.pos,389.*389.);
+        let bounceLight=vec3f(.322,.496,.602)*panel.gain*(.57+.43*saturate(dot(ng,panel.direction)));
+        diffuse=(.84*diffuse+bounceLight*bounce)*vec3f(.99,1.08,.996)*(1.-.56*contact);
+        let window=cold_window(in.pos);
+        let rimLight=saturate(dot(ng,window.direction));
+        let windowEnergy=window_rgb*window.gain*rimLight;
+        let reflected=ggx(ng,v,window.direction,.465,F0);
+        diffuse+=windowEnergy*bounce*rimLight*1.35;
+        shine+=windowEnergy*reflected*4.;
+        diffuse*=mix(vec3f(1.),vec3f(.94,1.04,1.16),lip);
+        relief=mix(1.,relief,.52);
+        shine*=.29;
+      } else if (desk_light()) {
         // Warm overhead softbox, fill from the desk and ceiling spill.
         // Keep the eye socket occlusion, eyelid folds and the lip junction
         // in material coordinates. The light moves over them in stage space.
@@ -899,7 +914,7 @@ fn foldEdge(side: u32, u: f32) -> f32 {
     diffuse *= 1.-tucked * (.16+.56*glare);
     shine *= 1.-.62*tucked;
   }
-  if (frame.sh[7].w < -2.5) {
+  if (desk_light()) {
     diffuse *= in.desk.rgb;
     let shape = clamp(1.+.85*dot(n-ng,v)+.45*(.5-rough),.76,1.27);
     shine = shine*in.desk.rgb + vec3f(.98,.951,.915)*in.desk.a*shape;

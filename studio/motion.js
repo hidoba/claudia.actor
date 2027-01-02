@@ -43,7 +43,7 @@ export async function createMotion({device, pipeline, bind, buffer, shaderLayout
       screenInputs=bind(layout,color,skin,view,{buffer:motion});
       lastTime=undefined;
     },
-    prepare(encoder, plate, drawScreen, directed, supersample = 1, webcam = false) {
+    prepare(encoder, plate, drawScreen, directed, supersample = 1, webcam = false, cut = false) {
       // Separate pose clocks at cuts, independently of the shutter settings.
       const mode = directed ? uniforms[95] : input[12] === 1 ? 'take' : input[9];
       // camera.w is the pose clock. CPU encoding time can jitter even
@@ -52,7 +52,7 @@ export async function createMotion({device, pipeline, bind, buffer, shaderLayout
       const dt=time-lastTime;
       const active=enabled() && !plate && mode!==1 && mode!==2;
       const size=poseBytes();
-      const valid=active && size===lastSize && lastMode===mode && dt>.001 && dt<.074;
+      const valid=active && !cut && size===lastSize && lastMode===mode && dt>.001 && dt<.074;
       // Remember the held view too. Resuming after an orbit must not smear
       // the entire camera displacement across the first frame of speech.
       const changed = size!==lastSize || lastMode!==mode || time!==lastTime ||
@@ -76,7 +76,7 @@ export async function createMotion({device, pipeline, bind, buffer, shaderLayout
         const close = directed && uniforms[95] === -1 ? Math.max(0,Math.min(1,(time-1.42)/.55,(6.26-time)/.36)) : 0;
         const limit = webcam ? Math.min(24*supersample,.018*input[1]) :
           Math.min(18*supersample,.011*input[1])*(1-.86*close);
-        const duration = webcam ? 1/30 : 1/(uniforms[95] === -2 ? 75 : 60);
+        const duration = webcam ? 1/30 : mode === -4 ? .85/30 : 1/(uniforms[95] === -2 ? 75 : 60);
         params.set([x,y,x-u,y-v,(a*c+b*d)*gain,(a*d-b*c)*gain,Math.min(3,duration/dt),limit]);
         device.queue.writeBuffer(motion,0,params);
         const pass=encoder.beginRenderPass(fieldPass);

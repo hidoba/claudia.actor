@@ -30,7 +30,20 @@ fn cotton(in: Cloth) -> SceneOut {
   let lamp = key_at(in.pos);
   let key = lamp.gain * sun_shadow(in.pos,ng) * saturate(.28+.72*dot(ng,lamp.direction));
   var light = ambient(ng) + key * frame.sun_color.rgb;
-  if (frame.sh[7].w < -2.5) {
+  if (cold_light()) {
+    let shadow=sun_shadow(in.pos,ng);
+    let tilt=saturate(dot(ng,lamp.direction));
+    let shine=pow(saturate(dot(ng,normalize(v+lamp.direction))),9.);
+    let rim=pow(1.-saturate(dot(ng,v)),2.);
+    let weave=hem*(1.+.21*relief);
+    let black=vec3f(.002,.0016,.0032)+vec3f(.004,.006,.010)*tilt;
+    let exposure=lamp.gain*frame.sun_color.rgb;
+    let sky=vec3f(.078,.106,.152)*exposure*(.53*shine+.72*rim+.8*tilt*tilt);
+    let window=cold_window(in.pos);
+    let skylight=saturate(dot(ng,window.direction));
+    let back=window_rgb*window.gain*skylight*skylight*(.036+.064*rim);
+    return SceneOut(vec4f(weave*(black+sky*shadow*tilt+back),1.),vec4f(0.));
+  } else if (desk_light()) {
     let lean = smoothstep(-8.,74.,frame.eye[0].z);
     let window = 1.-smoothstep(-105.,90.,in.pos.x);
     let visible = desk_shadow(in.pos,ng);

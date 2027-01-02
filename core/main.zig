@@ -52,7 +52,8 @@ const Avatar = struct {
     gpu_fibres: bool,
     head: camera.Affine,
     // Buffer 10. Skull-space aim (mm), lens distance (mm), roll (rad).
-    track: [5]f32,
+    // The final four values carry the Cold Light emitter position and power.
+    track: [9]f32,
     bottom_inset: f32,
     /// The hair grows on the first skin part, which leads the vertex stream.
     skin_len: usize,
@@ -129,6 +130,7 @@ const Avatar = struct {
     fn placeCamera(self: *Avatar, stage: bool, exposing: bool, head: camera.Affine) camera.Affine {
         const in = &self.input;
         const tracking = has_take and stage and in.freeze == 3 and in.playback == 0 and self.track[3] > 0;
+        const cold = has_take and tracking and self.rig.guide.idle_detail[2] == 4;
         return camera.place(&self.frame, .{
             .width = in.width,
             .height = in.height,
@@ -139,7 +141,8 @@ const Avatar = struct {
             .pan_y = if (types.studio and !exposing) in.pan_y else 0,
             .camera = @trunc(in.camera),
             .performance = stage,
-            .desk_light = has_take and tracking and self.rig.guide.idle_detail[2] > 2.5,
+            .skylight = if (cold) self.track[5..9].* else null,
+            .desk_light = has_take and tracking and self.rig.guide.idle_detail[2] == 3,
             .wide_light = has_take and tracking and self.rig.guide.idle_detail[2] > 1.5,
             .focus = if (tracking) head.apply(self.track[0..3].*) else if (has_take and stage) self.take.opening[3].apply(.{ 0, -30, -75 }) else .{ 0, -30, -50 },
             .distance = if (tracking) self.track[3] else 0,

@@ -25,6 +25,7 @@ async function asset(file) {
 
 for (const name of ['avatar.wasm', 'idle.bin', 'performance.wav',
   'arms.js', 'swing.bin', 'body.js', 'body.bin', 'warning.js', 'warning-track.js', 'warning.wav', 'warning-room.png', 'warning-light.bin',
+  'cold.js', 'cold-track.js', 'cold-window.jpg', 'cold.wav',
   'avatar.js', 'worker.js', 'panel.js', 'settings.js', 'compile.js', 'groom.js', 'hair-dynamics.js',
   'packets.js', 'idle.js', 'performance.js', 'stream.js', 'lens.js', 'motion.js', 'portrait.js']) await asset(name);
 // Fail the build on a missing runtime dependency. Don't copy any extra
@@ -53,7 +54,7 @@ assert(page.includes(`data-download-bytes="${desktopBytes}"`), 'Desktop download
 assert(page.includes(`data-mobile-bytes="${mobileBytes}"`), 'Mobile download total');
 
 const title = 'Claudia · Interactive WebGPU portrait';
-const description = 'Orbit Claudia in 3D, explore her expressions and play two recorded performances. Rendered live in your browser.';
+const description = 'Orbit Claudia in 3D, explore her expressions and play three recorded performances. Rendered live in your browser.';
 const image = 'https://claudia.actor/claudia-social.jpg';
 const alt = 'Claudia tilts her head toward the camera. An orange star holds back her short black hair.';
 const meta = `<title>${title}</title>

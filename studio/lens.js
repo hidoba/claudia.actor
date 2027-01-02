@@ -95,7 +95,12 @@ export async function createLens({device,pipeline,bind,screen,motion,canvasForma
     device.queue.writeBuffer(room,0,roomProjection);
   }
   const result = [texture(0),texture(1),texture(2),texture(3),
-    {binding:4,visibility:frag,buffer:{type:'uniform'}},texture(5)];
+    {binding:4,visibility:frag,buffer:{type:'uniform'}},texture(5),
+    {binding:6,visibility:frag,buffer:{type:'uniform'}}];
+  const sampleWindow = dialogue && (await import('./cold.js')).sampleWindow;
+  const wall = new Float32Array(20);
+  const registration = device.createBuffer({label:'Window projection',size:wall.byteLength,
+    usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const [global,pair] = screen.layouts;
   const shutter = motion && [...pair,{binding:3,visibility:frag,buffer:{type:'uniform'}}];
   const hdr = screen.targets[0], layers = [hdr,hdr];
@@ -144,7 +149,7 @@ export async function createLens({device,pipeline,bind,screen,motion,canvasForma
       body:target('Lens radiance',face,bodyField),
       hair:target('Lens groom',scalp,field),
       sharp:bind(pair,face,scalp),
-      result:bind(result,field,softBody,softHair,radii,{buffer:room},a),
+      result:bind(result,field,softBody,softHair,radii,{buffer:room},a,{buffer:registration}),
       destroy() { for (const t of owned) t.destroy(); },
     };
   }
@@ -174,6 +179,10 @@ export async function createLens({device,pipeline,bind,screen,motion,canvasForma
         if (chain) release();
         follow = null;
         return;
+      }
+      if (sampleWindow && uniforms[95] === -4) {
+        sampleWindow(uniforms[35],wall,Math.hypot(uniforms[32],uniforms[33],uniforms[34]));
+        device.queue.writeBuffer(registration,0,wall);
       }
       if (directedFocus !== undefined) {
         follow = null;

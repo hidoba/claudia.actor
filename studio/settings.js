@@ -30,6 +30,7 @@ export function readSettings(search = globalThis.location?.search) {
   }
   if (value('idle') === 'paused') settings.idle = false;
   if (value('sequence') === 'room' || (!query.has('sequence') && query.get('mode') === 'warning')) settings.sequence = 'room';
+  if (value('sequence') === 'cold') settings.sequence = 'cold';
   if (value('hairResolution') === 'native') settings.hairResolution = 'native';
   if (filters.includes(value('hairAA'))) settings.hairAA = value('hairAA');
   const strands = Number(value('strands'));

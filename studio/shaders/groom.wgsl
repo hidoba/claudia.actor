@@ -88,7 +88,9 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   let rest = vec3f(vec3i(vec3u(p.xy << 16u, p.xy, p.z_width_material << 16u)) >> vec3u(16)) / 128.;
   // The accessory still stores its material in the vertex.
   let strandBinding = motion.slot[i];
-  if (!SHADOW && i != 0u && pose.params.z > 0.) {
+  let wispy=cold_light() && i>SHORT && i<=SHORT+102u;
+  var thin=0.;
+  if (!SHADOW && !wispy && i != 0u && pose.params.z > 0.) {
     let center = frame.view_proj * (pose.head * vec4f(rest,1.));
     let padding = (f32(strandBinding >> 24u)*select(1.,2.,pose.filterParams.y<0.)+pose.params.z)*pose.filterParams.zw;
     if (any(abs(center.xy) > vec2f(center.w)+padding)) {
@@ -129,13 +131,58 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
     let link = select(g.second.xyz,g.first.xyz,upper).xzy * toHead;
     x += 1000.*flex*offset;
     tangent += flex*slope*dot(link,tangent);
+    if (cold_light()) {
+      // Loose fibres travel further than the guide, pinned to the same scalp.
+      let time=frame.camera.w;
+      let sweep=smoothstep(4.72,5.51,time)*(1.-smoothstep(6.64,7.27,time));
+      let air=.36+.77*max(sweep,smoothstep(10.47,11.38,time));
+      let phase=rest.x*.028+time*7.7+seed*1.3;
+      let fringe=smoothstep(-29.,22.,rest.z)*smoothstep(-26.,17.,rest.y);
+      let loose=smoothstep(.88,.99,seed);
+      let fly=(1.03+1.95*fringe+7.6*loose)*air*(1.-smoothstep(42.,92.,rest.y));
+      let amp=fly*(.86+.38*sin(phase)+.15*sin(phase*2.39+seed*7.));
+      let free=1.-smoothstep(-2.,54.,rest.x)*(1.-fringe);
+      let flutter=vec3f(-2.86*free,1.79+1.12*sin(phase*.77),.48+fringe-.98*(1.-free))*amp;
+      x+=f*f*flutter;
+      tangent+=flutter*f/max(18.,f32((strandBinding >> 16u) & 255u));
+      if(wispy){
+        // Three clumps share the wind field. The free ends trail the temples.
+        let id=f32(i-SHORT-1u);
+        let lock=floor(id/34.);
+        let noise=fract(id*.618034);
+        let flyaway=noise-.5;
+        let fringeLift=smoothstep(4.65,5.51,time)*(1.-smoothstep(6.65,7.36,time));
+        let endWave=smoothstep(10.31,11.67,time);
+        let slip=.84*max(fringeLift,endWave);
+        let root=select(select(vec3f(48.,70.,-13.),vec3f(-55.,73.,-26.),lock==1.),vec3f(32.,81.,1.),lock==2.);
+        let side=select(1.,-1.,lock==1.);
+        let sweepTime=time*5.7+lock*1.9+.32*noise;
+        let wave=sin(sweepTime)*.44+sin(sweepTime*.46)*.51+.21*sin(sweepTime*1.67+noise);
+        let lateral=select(10.,6.,lock==2.)*air*wave;
+        let endX=select(select(75.-48.*slip,-80.-29.*slip,lock==1.),66.-66.*slip,lock==2.);
+        let endZ=select(select(-21.+53.*slip,-7.+21.*slip,lock==1.),3.+31.*slip,lock==2.);
+        let a=root+vec3f(3.*flyaway,noise,2.*flyaway);
+        let b=a+vec3f(side*32.-slip*18.,-38.,20.+32.*slip);
+        let c=vec3f(endX+13.*side+1.6*lateral,10.+7.*wave,endZ+10.+6.*slip);
+        let d=vec3f(endX+2.15*lateral+8.*flyaway,select(-76.,18.,lock==2.)+18.*wave,endZ+10.*flyaway);
+        let q=f32(v/2u)/f32(LONG_POINTS-1u);
+        let u=q*(.84+.16*seed)*(.11+.89*smoothstep(.35,1.75,time));
+        let ab=mix(a,b,u);
+        let bc=mix(b,c,u);
+        let cd=mix(c,d,u);
+        x=mix(mix(ab,bc,u),mix(bc,cd,u),u);
+        x.x+=flyaway*u*(6.*sin(4.*u+seed)+4.*sin(7.*u+time*3.));
+        tangent=normalize(mix(bc,cd,u)-mix(ab,bc,u));
+        thin=(.032+.027*seed)*(1.-smoothstep(.72,1.,q));
+      }
+    }
   }
   let t = normalize((pose.head * vec4f(tangent, 0.)).xyz);
   let pos = (pose.head * vec4f(x, 1.)).xyz;
   let key = key_at(pos);
-  let l = select(select(key.direction, normalize(frame.sun_dir.xyz * frame.sun_dir.w - pos), frame.sh[7].w > .5), frame.sun_dir.xyz, SHADOW);
+  let l = select(select(key.direction, normalize(frame.sun_dir.xyz * frame.sun_dir.w - pos), frame.sh[7].w > .5), frame.sun_dir.xyz, SHADOW && !cold_light());
   let eye = normalize(frame.camera.xyz - pos);
-  let light = frame.sun_view_proj * vec4f(pos + l * 1.7, 1.);
+  let light=light_ndc(pos+l*select(1.7,1.35,cold_light()));
   let uvz = light.xyz * vec3f(.5, -.5, 1.) + vec3f(.5, .5, 0.);
   if (i == 0u) {
     let albedo = select(vec3f(.555, .183, .033), vec3f(.012,.009,.006), kind == 3u);
@@ -146,7 +193,7 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   }
   let side = select(-1., 1., (v & 1u) == 1u);
   let width = select(abs(pose.filterParams.y), 1., i > SHORT);
-  let radius = f32((p.z_width_material >> 16u) & 255u) / 1024. * width * select(1.,select(4.,6.4,PROXY && i<=SHORT),SHADOW && COVERAGE_SIZE==0.);
+  let radius = select(f32((p.z_width_material >> 16u) & 255u) / 1024. * width,thin,wispy) * select(1.,select(4.,6.4,PROXY && i<=SHORT),SHADOW && COVERAGE_SIZE==0.);
   let across = cross(t, select(eye, l, SHADOW));
   let acrossUnit = across * inverseSqrt(max(1.e-6, dot(across, across))) * side;
   if (SHADOW) {
@@ -253,6 +300,22 @@ fn ribbon(v:u32, i:u32) -> StrandOut {
   // black hair's shoulder to both made that lock look dull in direct light.
   let shoulder = select(select(2.75,3.8,deskBlack),.57,copper);
   let rolloff = energy/(1.+amount*max(0.,col.g-.045)*shoulder);
+  if (cold_light()) {
+    // The existing longitudinal cuticle distributions respond to the
+    // incident radiance. Only the direct lobes use the shadow map.
+    let spectral=frame.sun_color.rgb*key.gain;
+    let incidence=sqrt(saturate(1.-dot(t,l)*dot(t,l)));
+    let window=cold_window(pos);
+    let halfDir=normalize(eye+window.direction);
+    let angle=dot(t,halfDir)+.068+(seed-.5)*.11;
+    let sky=visible*window.gain*exp(-48.*angle*angle)*sqrt(saturate(1.-pow(abs(dot(t,window.direction)),2.)));
+    let diffuse=pigment*scatter*(.54+.48*seed)+internal*scatter+toe;
+    let primaryLobe=(glint*highlight+band)*fresnel;
+    let secondaryLobe=tint*sqrt(pigment)*.36;
+    let direct=spectral*incidence*(.283*primaryLobe+.45*secondaryLobe+.16*pigment);
+    let filtered=direct/(1.+.22*amount*direct.g);
+    return StrandOut(vertex,diffuse+filtered,uvz,vec4f(edge,along,sky),flow);
+  }
   let stable = col * rolloff;
   let flecks = gloss*key.gain*glint*fresnel*exposure * select(body*3.1,-3.7,copper)
              * (1.-saturate(pose.filterParams.x*(1.+.62*speed))*subpixel);
@@ -287,6 +350,10 @@ fn shade_strand(in: StrandOut) -> vec4f {
   let x = in.edge.x / max(in.edge.y, .5);
   let curve = 1. + .5 * smoothstep(.8, 2.6, in.edge.y) * (.333 - min(x * x, 1.));
   let color = (in.lit + sheen * (cuticle(in.edge.z) - .2)) * curve;
+  if (cold_light()) {
+    let indirect = min(color,vec3f(.004,.0045,.005));
+    return vec4f((mix(indirect,in.lit*curve,lit)+.065*window_rgb*in.edge.w)*a,a);
+  }
   return vec4f(color * (.56 + .44 * lit) * a, a);
 }
 

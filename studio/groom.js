@@ -553,7 +553,7 @@ export async function createGroom(device, { packet, pipeline, scene, screenLayou
     get lensInputs() { return lensInputs; },
     prepare(w,h,plate,head,forLens,uniforms,zoom,hold,skin) {
       if (!hold) {
-        lag = hair.advance(head,skin);
+        lag = hair.advance(head,skin,uniforms[95] === -4 ? uniforms[35] : undefined);
         device.queue.writeBuffer(dynamics,0,hair.values);
       }
       head[17]=0;

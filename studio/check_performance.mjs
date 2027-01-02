@@ -1,3 +1,5 @@
+import {sample as cold, sampleWindow, fps as coldRate, duration as coldDuration} from './cold.js';
+import {coldTrack} from './cold-track.js';
 // Check the full take using the same shared buffers as the WebGPU renderer.
 import assert from 'node:assert/strict';
 import { idleSampler } from './idle.js';
@@ -636,6 +638,7 @@ for(let i=0;i<=(dialogue.length-1)*steps;i++) {
   prev2=prev;
   prev=pose;
 }
+const deskLamp=lightPose();
 const warningPose = guide.slice(), warningCamera = track.slice();
 warning(0,input,track,guide);
 assert.equal(warning(warningDuration,input,track,guide),dialogue[143].focus);
@@ -648,3 +651,125 @@ assert.deepEqual(frame.slice(0,16),camera,'restore the studio projection after W
 assert.deepEqual(lightPose(),studioLamp,'restore the studio lamp after Warning');
 assert.deepEqual(roomRGB(),studioRoom,'restore the studio room light after Warning');
 console.log('Warning timing, blink, dialogue, lean, focus, seek and exit passed');
+
+// Cold Light has six cuts and an independent 30 fps clock.
+{
+assert.equal(coldRate,30);
+assert.equal(coldDuration,12.3);
+assert.equal(coldTrack.length,369);
+assert.equal(track.length,9);
+assert.ok((await readFile(new URL('./cold-window.jpg',import.meta.url))).length>5000);
+input.set([962,720,0,0,1]);
+input[9]=3;
+input[12]=0;
+const bones=buffer(11);
+const keyFrames=[];
+const windowAt=(t,dist=0)=>{
+  const w=new Float32Array(18);
+  sampleWindow(t,w,dist);
+  return w;
+};
+assert.deepEqual(windowAt(2,6600),windowAt(10,6600),'standing camera holds the window still');
+assert.ok(windowAt(8.6)[7]-windowAt(10.75)[7]>300,'the pan crosses the upright');
+for (let i=0;i<369;i++) {
+  const focus=cold(i/coldRate,input,track,guide);
+  avatar_update(1/coldRate);
+  assert.ok(Math.abs(focus-track[3]-1)<.001,'focal plane is 1 mm behind the tracking target');
+  assert.ok(guide.every(Number.isFinite) && bones.every(Number.isFinite));
+  assert.ok(frame.slice(0,40).every(Number.isFinite));
+  for (let k=0;k<3;k++) {
+    assert.ok(Math.abs(frame[36+k]*frame[39]-track[5+k])<.001,'project from the emitter');
+  }
+  assert.ok(track[6]>0 && track[8]>0);
+  const wall=windowAt(i/30);
+  assert.ok(wall.every(Number.isFinite) && wall[3]>0 && wall[17]>145);
+  for (let k=0;k<3;k++) {
+    assert.ok(Math.abs(frame[32+k]-wall[k])<.002,'wall projection follows camera '+i);
+    assert.ok(Math.abs(frame[3+4*k]-wall[12+k])<.00001,'wall projection axis '+i);
+  }
+  const direct=(i>=47 && i<100) || (i>=117 && i<209) ||
+    (i>=258 && i<324) || i>=352;
+  const away=(i>=100 && i<=111) || (i>=209 && i<258) || (i>=324 && i<=349);
+  if (direct || away) assert.equal(guide[127],Number(direct),'eye contact timing at '+i);
+  if (i===240 || i===257) {
+    assert.ok(Math.atan2(skull[8],skull[10])>1.3,'stay in profile until the cut');
+  }
+  // Check the rendered axes in world space without duplicating the rig's
+  // per-eye calibration. Test both eyes, including the first frame of a cut.
+  for (const eye of [48,52]) {
+    const to=[0,1,2].map(j=>frame[32+j]-frame[eye+j]);
+    const cosine=to.reduce((s,x,j)=>s+x*frame[eye+8+j],0)/Math.hypot(...to);
+    if (direct && frame[75]<.2 && frame[79]<.2) {
+      assert.ok(cosine>Math.cos(.18),'eyes near the lens at '+i);
+      const pitch=r=>Math.asin(r.reduce((sum,x,j)=>sum+x*skull[4+j],0)/Math.hypot(...r));
+      const axis=frame.slice(eye+8,eye+11);
+      assert.ok(Math.abs(pitch(axis)-pitch(to))<.085,'vertical lens alignment at '+i);
+    }
+    if (i>=324 && i<347) {
+      assert.ok(frame[eye+9]<to[1]/Math.hypot(...to)-.4,'downward glance at '+i);
+    }
+  }
+  // Check both rims on the frontal smile and on the cut into the turn.
+  // Relaxation should open the eye from below, without a startled brow.
+  if (i===170 || i===258) {
+    const rims=()=>[2655,3238,17824,17677].map(v=>headLocal(v,4));
+    const contact=rims();
+    guide[127]=0;
+    avatar_update(0);
+    const rest=rims();
+    for (const k of [0,2]) {
+      const drop=rest[k+1]-contact[k+1];
+      assert.ok(drop>.33 && drop<.8,'lower lid travel at '+i+' was '+drop);
+      assert.ok(Math.abs(rest[k]-contact[k])<.2,'stable upper lid at '+i);
+    }
+    guide[127]=1;
+    avatar_update(0);
+  }
+  if ([60,120,147,170,191,240,258,285,321,335,355].includes(i)) {
+    const yaw=input[2], previous=frame.slice(), head=skull.slice(0,16);
+    input[2]+=.04;
+    avatar_update(0);
+    assert.deepEqual(skull.slice(0,16),head,'independent eye motion at '+i);
+    for (const k of [56,60]) {
+      const travel=previous[k]-frame[k];
+      assert.ok(direct ? travel>.02 && travel<.06 : Math.abs(travel)<.001,
+        'only follow the orbit during eye contact at '+i);
+    }
+    input[2]=yaw;
+    avatar_update(0);
+  }
+  keyFrames.push({camera:track.slice(),pose:guide.slice(),arms:bones.slice(),lids:lidGaps()});
+}
+for(const cut of [100,158,209,258,324]){
+  for (const [offset,index] of [[-.62,cut-1],[-.38,cut]]) {
+    cold((cut+offset)/30,input,track,guide);
+    assert.deepEqual(windowAt((cut+offset)/30),windowAt(index/30),'no wall blend across cuts');
+    assert.deepEqual(track,keyFrames[index].camera,'no light or camera blend across cuts');
+    assert.deepEqual(guide,keyFrames[index].pose,'no skeletal blend across cuts');
+  }
+}
+for(const i of [367,0,68,295,258,296,140,318,368]) {
+  cold(i===368 ? coldDuration : i/30,input,track,guide);
+  avatar_update(0);
+  assert.deepEqual(track,keyFrames[i].camera);
+  assert.deepEqual(bones,keyFrames[i].arms);
+}
+assert.ok(Math.abs(keyFrames[296].arms[17]-keyFrames[278].arms[17])>.12,'far arm swings out');
+assert.ok(Math.abs(keyFrames[296].arms[33]-keyFrames[278].arms[33])>.035,'near arm follows');
+assert.ok(keyFrames[181].lids[0]<keyFrames[170].lids[0],'blink through smile');
+assert.ok(keyFrames[349].lids[0]<keyFrames[335].lids[0] &&
+    keyFrames[335].lids[0]<keyFrames[355].lids[0],'lid squeeze and lift on the last cut');
+track[3] = 0;
+input.set([720,960,0,0,1]);
+avatar_update(0);
+assert.deepEqual(frame.slice(0,16),camera,'restore the studio projection after Cold Light');
+assert.deepEqual(lightPose(),studioLamp,'restore the studio lamp after Cold Light');
+assert.deepEqual(roomRGB(),studioRoom,'restore the studio room light after Cold Light');
+console.log('Cold Light camera, backdrop projection, lens contact, lamp, blink, arm tracking, cuts, seeking and exit passed');
+// A direct switch from the skylight to the desk restores the lamp and gaze.
+warning(1,input,track,guide);
+avatar_update(0);
+assert.deepEqual(track.slice(5),new Float32Array(4));
+assert.equal(guide[85],3);
+assert.deepEqual(lightPose(),deskLamp);
+}

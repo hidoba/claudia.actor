@@ -38,7 +38,7 @@ fn blur(p: vec2f, dir: vec2f) -> vec4f {
   if (c.a == 0.0) { return vec4f(0.0); }
   let near = nearest();
   let coverage = min(c.a / near, 1.0);
-  let mm = dir * frame.viewport.zw * (frame.params.y * subject_depth() / max(c.a, near));
+  let mm = select(1.,.51,cold_light())*dir * frame.viewport.zw * (frame.params.y * subject_depth() / max(c.a, near));
   let uv = p * frame.viewport.zw;
   var s: Sum;
   s.weight = vec3f(0.3601, 0.6643, 0.7964);

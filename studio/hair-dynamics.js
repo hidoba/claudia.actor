@@ -33,6 +33,15 @@ export function createHangingHair(hair, pose, rotations) {
     const steps = reset ? 1 : Math.max(1, Math.ceil(dt*120));
     const h = reset ? 0 : dt/steps;
     let maxLag = 0;
+    // Force in world metres/s². A gust reaches the windward locks first.
+    const wind = new Float64Array(3);
+    const t = hair.windTime;
+    const pulse = (centre,width) => Math.exp(-(((t-centre)/width)**2));
+    // A crosswind with a slower wake, strongest through the two frontal takes.
+    const gust=t===undefined ? 0 : 4 + 12*pulse(1.7,.39)+7*pulse(2.71,.29)+
+      10*pulse(3.63,.26)+9*pulse(4.91,.29)+25*pulse(5.62,.26)+
+      19*pulse(6.51,.23)+13*pulse(7.46,.53)+9*pulse(8.13,.22)+
+      17*pulse(9.38,.39)+13*pulse(10.47,.29)+25*pulse(11.25,.28)+19*pulse(12.1,.29);
     for (let g = 0; g < count; g++) {
       if (hair.members && !hair.members[g]) continue;
       const o = 6*g, j = 3*g, history = 12*g, q = 16*g;
@@ -49,6 +58,17 @@ export function createHangingHair(hair, pose, rotations) {
           current[b+k] = model[k]*local[b]+model[4+k]*local[b+1]+model[8+k]*local[b+2]
             + (b === 0 ? model[12+k] : 0);
         }
+      }
+      if (gust) {
+        const phase=t*6.2+current[0]*15-current[1]*9;
+        const pressure=.74*gust*(.93+.26*Math.sin(phase)+.17*Math.sin(phase*1.72+3.1));
+        // Divert flow around the skull. On the upwind side locks lift and
+        // travel behind the ear, on the far side the ends stream outwards.
+        const side = Math.tanh(22*rest[o+3]);
+        const across = .63-.44*side;
+        wind[0]=-pressure*across;
+        wind[1]=pressure*(.23+.40*side+.27*Math.cos(phase*.79));
+        wind[2]=pressure*(.76+.31*Math.sin(phase*.91));
       }
       for (let n = 1; n <= steps; n++) {
         const u = n/steps;
@@ -67,7 +87,7 @@ export function createHangingHair(hair, pose, rotations) {
           const axial = (vx*driver[b]+vy*driver[b+1]+vz*driver[b+2])/Math.max(1.e-9,len*len);
           const transverse = 4.5*Math.sqrt(Math.max(0,vx*vx+vy*vy+vz*vz-axial*axial*len*len));
           for (let k = 0; k < 3; k++) {
-            const goal = driver[b+k]+compliance*(driver[9+k]-(k === 2 ? 1 : 0));
+            const goal = driver[b+k]+compliance*(driver[9+k]-(k === 2 ? 1 : 0)) + wind[k]*(s===0 ? .43 : 1)/spring;
             if (reset) node[k] = goal;
             else {
               const x = positions[v+k];
@@ -99,8 +119,8 @@ export function createHangingHair(hair, pose, rotations) {
           for (let k = 0; k < 3; k++)
             node[k] = (scale ? node[k]*scale : driver[b+k])-driver[b+k];
           const swing = Math.hypot(node[0],node[1],node[2]);
-          const limit = Math.min(len*(s === 0 ? 0.32 : 0.48),
-            hair.maxLagM*len/Math.max(1e-9,lengths[2*g]+lengths[2*g+1]));
+          const limit = Math.min(len*(gust ? (s===0 ? .43 : .72) : (s===0 ? .32 : .48)),
+            (gust ? .080 : hair.maxLagM)*len/Math.max(1e-9,lengths[2*g]+lengths[2*g+1]));
           const mix = Math.min(1,limit/Math.max(1e-10,swing));
           for (let k = 0; k < 3; k++) node[k] = driver[b+k]+node[k]*mix;
           const normalize = len/Math.max(1e-10,Math.hypot(node[0],node[1],node[2]));
@@ -195,7 +215,8 @@ export function bobDynamics(blob, shortPoints, longPoints) {
     }
     return capsules;
   }
-  function advance(p,skin) {
+  function advance(p,skin,time) {
+    hair.windTime=time;
     const m=transform;
     for (let k=0;k<4;k++){
       const j=[0,8,4,12][k], s=[1,-1,1,.001][k];

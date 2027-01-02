@@ -14,7 +14,7 @@ portrait=${3:-original}
 download=
 if [ "$portrait" = claudia ]; then
     # Fetch streams contain decoded file bytes even if HTTP compression hides the length.
-    bytes=$(find "$staged" -type f ! -name groom-mobile.bin \( -name '*.bin' -o -name '*.wasm' -o -name '*.wav' -o -name '*.png' -o -name '*.avif' -o -name '*.wgsl' \) \
+    bytes=$(find "$staged" -type f ! -name groom-mobile.bin \( -name '*.bin' -o -name '*.wasm' -o -name '*.wav' -o -name '*.png' -o -name '*.jpg' -o -name '*.avif' -o -name '*.wgsl' \) \
         -exec wc -c {} \; | awk '{n += $1} END {printf "%.0f", n}')
     download=" data-download-bytes=\"$bytes\""
     # Each device downloads exactly one groom. Only the control counts differ.

@@ -2,7 +2,8 @@
 // the idle loop. Only the small angle tracks are needed at render time.
 import {readFile,writeFile} from 'node:fs/promises';
 import {idleSampler} from './idle.js';
-import {sample as roomPose,duration,fps} from './warning.js';
+import {sample as roomPose,duration,fps as idleRate} from './warning.js';
+import {sample as coldPose,duration as coldDuration,fps as shotFps,edits as cuts} from './cold.js';
 import {channels,joints,link,point,precision} from './arms.js';
 
 const {instance} = await WebAssembly.instantiate(await readFile(process.argv[2]));
@@ -20,7 +21,7 @@ const pos = x=>.5*(x+Math.sqrt(x*x+64));
 // Small-angle damped pendulum, driven by its parent's acceleration in mm/s².
 // The absolute rest angle follows gravity even during a pronounced torso lean.
 // Smooth the measured accelerations before integration, keeping their timing.
-function pendulum(anchor,axis,target,loop,armLength,omega,damping,sign,limit) {
+function pendulum(anchor,axis,target,loop,armLength,omega,damping,sign,limit,fps) {
   const n = anchor.length;
   const at = i=>loop ? (i+n)%n : clamp(i,0,n-1);
   const x = anchor.map((_,i)=>[1,4,6,4,1].reduce((s,w,k)=>s+w*anchor[at(i+k-2)][axis]/16,0));
@@ -50,7 +51,8 @@ const links = [
   {length:110, rate:12.0, loss:.72, pitch:.099, roll:.005, follow:[.035,.42,.01], free:[.020,.045], limit:[.13,.10]},
 ];
 
-function bake(n,loop,prepare) {
+function bake(n,loop,prepare,tracked=false) {
+  const fps=tracked ? shotFps : idleRate;
   input[9]=3;
   const frames = Array.from({length:n},(_,i)=>{
     prepare(i);
@@ -70,14 +72,21 @@ function bake(n,loop,prepare) {
     const free = root.map(p=>smooth((p[2]+109)/164));
     let pivot = root;
     for (const [level,boneInfo] of links.entries()) {
+      if (tracked && level===0) {
+        pivot=frames.map(m=>{
+          m.set(m.subarray(16+side*16,32+side*16),48+side*16);
+          return point(m,1+side,joints[side][1]);
+        });
+        continue;
+      }
       // The elbow remains slightly flexed, the hand relaxes below the wrist.
       // Keep a small amount of the filmed shoulder intent on the upper arm.
       const {length,rate,loss,follow,limit} = boneInfo;
       const px = pitch.map((a,i)=>boneInfo.pitch+a*follow[0]+free[i]*boneInfo.free[0]);
       const pz = roll.map((a,i)=>a*follow[2]+sign*(boneInfo.roll-free[i]*boneInfo.free[1]));
-      const rx = pendulum(pivot,2,px,loop,length,rate,loss,1,limit[0]);
-      const rz = pendulum(pivot,0,pz,loop,length,rate,loss,-1,limit[1]);
-      const ry = pendulum(pivot,0,yaw.map(a=>a*follow[1]),loop,length,rate,loss,0,.1);
+      const rx = pendulum(pivot,2,px,loop,length,rate,loss,1,limit[0],fps);
+      const rz = pendulum(pivot,0,pz,loop,length,rate,loss,-1,limit[1],fps);
+      const ry = pendulum(pivot,0,yaw.map(a=>a*follow[1]),loop,length,rate,loss,0,.1,fps);
       const next = [];
       for (let i=0; i<n; i++) {
         const m = frames[i], bone = 3+level*2+side;
@@ -107,11 +116,14 @@ function bake(n,loop,prepare) {
   return Buffer.from(result.buffer);
 }
 
-const welcomeFrames = 240, roomFrames = Math.round(duration*fps);
+const welcomeFrames = 240, roomFrames = Math.round(duration*idleRate);
+const coldFrames = Math.round(coldDuration*shotFps);
+const edits=[0,...cuts,coldFrames];
 const clips = [
-  bake(count,true,i=>idle(i/fps,guide,input,false)),
+  bake(count,true,i=>idle(i/idleRate,guide,input,false)),
   bake(welcomeFrames,false,i=>{input[12]=1; input[13]=i;}),
-  bake(roomFrames,false,i=>roomPose(i/fps,input,track,guide)),
+  bake(roomFrames,false,i=>roomPose(i/idleRate,input,track,guide)),
+  ...edits.slice(1).map((end,j)=>bake(end-edits[j],false,i=>coldPose((edits[j]+i)/shotFps,input,track,guide),true)),
 ];
-const header = new Uint32Array([0x314d5241,fps,count,welcomeFrames,roomFrames]);
+const header = new Uint32Array([0x324d5241,idleRate,count,welcomeFrames,roomFrames,coldFrames]);
 await writeFile(process.argv[3],Buffer.concat([Buffer.from(header.buffer),...clips]));

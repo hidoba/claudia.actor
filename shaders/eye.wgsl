@@ -234,7 +234,12 @@ fn iris_relief(at: vec2f, slope: vec2f, key: vec3f, pupil: f32, radius: f32,
       iris_light *= mix(vec3f(.067),vec3f(.96,1.02,1.14),aperture);
     }
   }
-  if (frame.sh[7].w < -2.5) {
+  if (cold_light()) {
+    // Keep the iris readable under the cool window reflection.
+    white_color *= vec3f(.67,.68,.74);
+    iris_light *= vec3f(.32,.355,.39);
+  }
+  if (desk_light()) {
     // The brow screens the panel as she leans forward. The warm
     // white and the upper-lid occlusion are lit independently.
     let lean = smoothstep(-8.,74.,frame.eye[in.side].z);
@@ -297,7 +302,14 @@ fn iris_relief(at: vec2f, slope: vec2f, key: vec3f, pupil: f32, radius: f32,
       wet *= 1.-.24*end;
     }
   }
-  if (frame.sh[7].w < -2.5) { wet *= .55;
+  if (cold_light()) {
+    let ray=reflect(-v,n);
+    let dotRay=(ray.xy-vec2f(-.18,.136))*vec2f(10.,11.);
+    let strip=(ray.xy-vec2f(.079,.21))*vec2f(4.5,26.);
+    wet=wet*.405+vec3f(.86,.95,1.)*smoothstep(.42,.82,ray.z)*(.53+.47*visibility)*
+       (2.1*exp(-dot(dotRay,dotRay))+.53*exp(-dot(strip,strip)));
+  }
+  if (desk_light()) { wet *= .55;
     let glint = (reflect(-v,n).xy-vec2f(-.19,.176))*vec2f(10.,11.);
     wet += vec3f(.93,.88,.79)*exp(-dot(glint,glint))*visibility; }
   return SceneOut(vec4f(body * (1.0 - f) + wet, 1.0), vec4f(0.0));
@@ -372,7 +384,7 @@ fn meniscus(in: Varyings, footprint: vec3f) -> vec3f {
   let footprint = fwidth(vec3f(in.rest_x,in.uv.yx));
   if (STUDIO && in.kind == 7u) {
     let open = 1. - frame.sh[in.side].w;
-    let rim = select(select(1.,1.62,frame.sh[7].w < -1.5),.67,frame.sh[7].w < -2.5);
+    let rim = select(select(1.,1.62,frame.sh[7].w < -1.5),select(.67,.38,cold_light()),frame.sh[7].w < -2.5);
     return SceneOut(vec4f(meniscus(in,footprint)*open*rim,0.),vec4f(0.));
   }
   if (in.kind == 5u) {

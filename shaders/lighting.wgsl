@@ -12,7 +12,7 @@ fn shadow_weight(d: vec2f) -> vec2f {
   return t*t*t;
 }
 
-fn face_visibility(clip: vec3f, n: vec3f, softness: f32) -> f32 {
+fn face_visibility(pos:vec3f,clip: vec3f, n: vec3f, softness: f32) -> f32 {
   let size = vec2f(textureDimensions(face_depth));
   let uv = clip.xy*vec2f(.5,-.5)+.5;
   let pixel = uv*size;
@@ -21,11 +21,11 @@ fn face_visibility(clip: vec3f, n: vec3f, softness: f32) -> f32 {
   // steep sides of the eye from shadowing themselves. The soft depth
   // interval in mm lets a lid pass continuously over the cornea.
   let light = (frame.sun_view_proj * vec4f(n,0.)).xy * vec2f(300.,-360.);
-  let cosine = saturate(dot(n,frame.sun_dir.xyz));
+  let cosine = saturate(dot(n,select(frame.sun_dir.xyz,key_at(pos).direction,cold_light())));
   let slope = light*vec2f(600.,720.)/(face_scale()*size*max(.22,cosine));
   // The animated lid sheet supplies contact occlusion at the wet edge.
   // Roll off depth comparisons there to avoid shading the rim twice.
-  let bias = .14+.48*(1.-cosine);
+  let bias = select(.14+.48*(1.-cosine),.4+.85*(1.-cosine),cold_light());
   let interval = mix(vec2f(-.12,.18),vec2f(-.04,1.35),softness)+bias;
   var amount = 0.;
   var norm = 0.;
@@ -37,7 +37,11 @@ fn face_visibility(clip: vec3f, n: vec3f, softness: f32) -> f32 {
       let cx = base.x+2.*f32(x);
       let dx = cx-pixel.x+vec2f(-.5,.5);
       let wx = shadow_weight(dx);
-      let w = wx.xyyx * wy.yyxx;
+      var w = wx.xyyx * wy.yyxx;
+      if (cold_light()) {
+        let q = max(vec4f(0.), 1.-abs(dx.xyyx)/1.62)*max(vec4f(0.),1.-abs(dy.yyxx)/1.62);
+        w=q*q;
+      }
       let st = vec2f(cx,cy)/size;
       let z = textureGather(face_depth,face_samples,st);
       let gap = (clip.z-z)*1120. + dx.xyyx*slope.x + dy.yyxx*slope.y;
@@ -53,8 +57,8 @@ fn face_visibility(clip: vec3f, n: vec3f, softness: f32) -> f32 {
 // Lit fraction, 0..1. n is the geometric normal; it pushes the lookup off the surface to avoid self shadowing.
 // 5x5 tent from 9 bilinear comparisons (Castano, "Shadow Mapping Summary").
 fn stage_shadow(pos: vec3f, n: vec3f) -> f32 {
-  let slope = 1.0 - saturate(dot(n, frame.sun_dir.xyz));
-  let clip = frame.sun_view_proj * vec4f(pos + n * (0.35 + 0.9 * slope), 1.0);
+  let slope = 1.0 - saturate(dot(n,select(frame.sun_dir.xyz,key_at(pos).direction,cold_light())));
+  let clip = light_ndc(pos + n * (0.35 + 0.9 * slope));
   let st = (clip.xy * vec2f(0.5, -0.5) + 0.5) * 2048.0;
   let base = floor(st + 0.5);
   let f = st + 0.5 - base;
@@ -75,7 +79,7 @@ fn shadow_at(pos: vec3f, n: vec3f, softness: f32) -> f32 {
     let p = face_clip(pos);
     let edge = max(abs(p.x),abs(p.y));
     if (edge < .98) {
-      let light = face_visibility(p.xyz,n,softness);
+      let light = face_visibility(pos,p.xyz,n,softness);
       if (edge < .87) { return light; }
       return mix(light,stage_shadow(pos,n),smoothstep(.87,.98,edge));
     }
@@ -98,7 +102,7 @@ fn desk_key(vertex:u32, key:i32) -> vec4f {
   return textureLoad(light_track,vec2i(i32(vertex & 2047u),row),0);
 }
 fn desk_exposure(vertex:u32) -> vec4f {
-  if (!STUDIO || frame.sh[7].w >= -2.5) { return vec4f(1.,1.,1.,0.); }
+  if (!STUDIO || !desk_light()) { return vec4f(1.,1.,1.,0.); }
   let phase = clamp(frame.camera.w * 12.,0.,71.5);
   let i = i32(phase);
   let t = fract(phase);

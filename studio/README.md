@@ -66,9 +66,17 @@ The simulation encodes and decodes the rendered canvas locally with WebCodecs VP
 
 ## My room
 
-The [live player](https://claudia.actor/) and the `-Dhair -Dperformance` build include both sequences. **Welcome to my page** starts in idle. Select **My room** or open [the direct link](https://claudia.actor/?sequence=room) to play “I was trying to warn”. Press **Play** if the browser blocks audio on arrival. Drag to orbit during playback or while paused. The return arrow resets My room to the first pose and Welcome to idle.
+The [live player](https://claudia.actor/) and the `-Dhair -Dperformance` build include three sequences. **Welcome to my page** starts in idle. Select **My room** or open [the direct link](https://claudia.actor/?sequence=room) to play “I was trying to warn”. Press **Play** if the browser blocks audio on arrival. Drag to orbit during playback or while paused. The return arrow resets My room to the first pose and Welcome to idle.
 
 The six-second dialogue pairs `warning.wav` with 144 camera and pose samples in `warning-track.js`. The player projects `warning-room.png` behind the character and interpolates the lighting in `warning-light.bin`. The room projection and corner credit remain visible when depth of field is off. The performance tests check the projected room bounds, lighting stability, head and shoulder motion, blinks and speech timing.
+
+## Cold Light
+
+[Cold Light](https://claudia.actor/?sequence=cold) starts with the recorded camera. The return arrow resets the shot. Use **Full body** or open the [standing view](https://claudia.actor/?sequence=cold&time=9.68&zoom=0.16) to inspect the shoulder and arm movement. Choose **Recorded shot** to go back. The lower body uses a planted stance.
+
+The player samples 369 poses at 30 Hz against `cold.wav`. Camera, head, arms, wind and motion blur share five edit boundaries. The [profile at 8 seconds](https://claudia.actor/?sequence=cold&time=8) holds until the [cut at 8.6 seconds](https://claudia.actor/?sequence=cold&time=8.6). On eye contact, the rig aims each eye toward the lens and slightly relaxes the lower lid. She looks down at 10.8 seconds and lifts her eyes again around 11.7 seconds.
+
+The camera projects one photograph of the blinds onto a plane behind the figure. The top light casts the shadows on the face, chest and shoulders. The hair solver applies the crosswind in world space. This sequence uses tracked upper arms and simulates elbow and wrist motion separately for each shot.
 
 ## Idle and motion blur
 
@@ -159,7 +167,7 @@ The default close-up uses the original portrait camera. Scroll or pinch out in W
 
 The body packet extends the existing skin and tank top at their open edges. WebGPU uses the live chest and shoulder transforms and the fitted GNM elbow and wrist weights. The hips and feet stay planted. The renderer skips the additional draw calls in the initial close-up.
 
-The recordings do not track hands. During the build, `pack-arms.mjs` samples the recorded shoulder movement, including the idle transitions, and simulates each arm as three damped links under gravity. The hands swing closer together once they clear the thighs. The fingers keep their relaxed rest pose. The browser samples `swing.bin` with the same clocks and transition weights as the face, so pausing, seeking and changing the frame rate preserve the pose.
+The recordings do not track hands. For Welcome and My room, `pack-arms.mjs` samples the recorded shoulder movement, including the idle transitions, and simulates each arm as three damped links under gravity. The hands swing closer together once they clear the thighs. The fingers keep their relaxed rest pose. The browser samples `swing.bin` with the same clocks and transition weights as the face, so pausing, seeking and changing the frame rate preserve the pose.
 
 To repack after a fit change, use NumPy and SciPy with the local calibration exports and fitted body assets. The public build uses the finished packet directly.
 

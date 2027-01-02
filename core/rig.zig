@@ -172,10 +172,19 @@ pub const Rig = struct {
         for ([_]Channel{ .brow_lowerer_l, .brow_lowerer_r }) |c| pose.weights[@backingInt(c)] += 0.08 * shut[0];
 
         // Eyes roll down a little under closing lids.
-        // In the close handheld shot she looks past the phone. Do not
-        // pull both pupils inward as the lens approaches the nose.
-        const fixation = if (handheld and guide.idle_detail[2] > 2.5) 990 else if (handheld) 480 else distance;
-        self.aim(&pose, at + @as(Angles, .{ 0, -0.03 * shut[0] }), fixation);
+        if (handheld and guide.idle_detail[2] == 4) {
+            // Lens in the posed skull frame, including an interactive orbit.
+            // Each globe converges from its own centre. Fade to the authored
+            // glance on profiles rather than forcing an impossible eye turn.
+            const to = anglesTo(lens);
+            const reach = 1 - ease((@abs(to[0]) - 0.56) / 0.38);
+            const focus = reach * guide.idle_detail[44];
+            const aim_at = at + @as(Angles,@splat(focus)) * (to - at);
+            self.aim(&pose, aim_at + @as(Angles,.{0, -0.03 * shut[0]}), distance);
+        } else {
+            const fixation = if (handheld and guide.idle_detail[2] > 2.5) 990 else if (handheld) 480 else distance;
+            self.aim(&pose, at + @as(Angles, .{ 0, -0.03 * shut[0] }), fixation);
+        }
         self.pupil = rest_pupil + (if (types.studio and self.idle) guide.idle_detail[1] else 0.07 * wander(1.3 * t, 9));
         return pose;
     }
@@ -204,9 +213,23 @@ pub const Rig = struct {
                 // The visual axis through the lens differs slightly from the
                 // MetaHuman bone axis. Calibrated against the opening pose.
                 const ray = pose.head.unrotate(gaze.*);
-                const yaw = std.math.atan2(ray[0], ray[2]) + @as(f32, if (i == 0) 0.0216 else 0.0289);
-                const pitch = std.math.asin(std.math.clamp(ray[1], -1, 1)) - @as(f32, if (i == 0) 0.075 else 0.107);
-                gaze.* = pose.head.rotate(direction(.{ yaw, pitch }));
+                const direct = self.directed_gaze and self.guide.idle_detail[2] == 4;
+                const yaw = std.math.atan2(ray[0], ray[2]) + @as(f32, if (direct) 0 else if (i == 0) 0.0216 else 0.0289);
+                const pitch = std.math.asin(std.math.clamp(ray[1], -1, 1)) - @as(f32, if (direct) 0 else if (i == 0) 0.075 else 0.107);
+                // Match the projected pupils to the lid openings. Keep the lid
+                // muscles on the visual axis so calibration moves only the globes.
+                const fix = if (direct) self.guide.idle_detail[44] else 0;
+                // The cornea is offset from the pivot. As the face turns,
+                // the near and far pupils foreshorten by different amounts.
+                // Keep the correction small so the gaze still tracks an orbit.
+                // Limit the lift when she tips her chin above the camera.
+                const inward: f32 = if (i == 0) 0.024 else -0.024;
+                const oblique = ease(@abs(yaw) / 0.54);
+                const optical = Angles{
+                    -0.052 + inward * (1 - oblique) - 0.133 * yaw * oblique,
+                    @as(f32, if (i == 0) -0.005 else -0.024) - 0.20 * @max(pitch, -0.13) + 0.034 * oblique,
+                };
+                gaze.* = pose.head.rotate(direction(Angles{ yaw, pitch } + @as(Angles, @splat(fix)) * optical));
                 const channels = [2][4]Channel{
                     .{ .eyes_look_left_r, .eyes_look_right_r, .eyes_look_up_r, .eyes_look_down_r },
                     .{ .eyes_look_left_l, .eyes_look_right_l, .eyes_look_up_l, .eyes_look_down_l },
@@ -219,6 +242,15 @@ pub const Rig = struct {
                     pose.weights[@backingInt(channel)] = std.math.clamp(angle * gain, 0, 0.58) * open;
                 }
                 const widen = &pose.weights[@backingInt(if (i == 0) Channel.upper_lid_raiser_r else Channel.upper_lid_raiser_l)];
+                if (fix > 0) {
+                    // Relax the lower rim about 0.55 mm on eye contact. The
+                    // native lid press also moves the upper rim slightly, so
+                    // balance it with the widen shape. Fade before the blink.
+                    const release = fix * ease((open - 0.4) / 0.6);
+                    const lid_press = if (i == 0) Channel.lid_tightener_r else Channel.lid_tightener_l;
+                    pose.weights[@backingInt(lid_press)] -= 0.62 * release * open;
+                    widen.* -= 0.034 * release;
+                }
                 widen.* *= open;
             }
             const right = camera.normalize(camera.cross(pose.head.y, gaze.*));

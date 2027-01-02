@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { decodeBody } from './body.js';
 import { createArms, joints, point } from './arms.js';
 import { idleSampler } from './idle.js';
+import { sample as coldPose, duration as coldDuration, fps as coldRate, edits } from './cold.js';
 import { sample as roomPose, duration, fps } from './warning.js';
 
 const { instance } = await WebAssembly.instantiate(await readFile(process.argv[2]));
@@ -82,12 +83,12 @@ for (const w of weights) {
 const buffer = async path=>new Blob([await readFile(path)]).arrayBuffer();
 const curves = await buffer(process.argv[3]);
 const arms = createArms(curves);
-const [,rate,nIdle,nWelcome,nRoom] = new Uint32Array(curves,0,5);
+const [,rate,nIdle,nWelcome,nRoom,nCold] = new Uint32Array(curves,0,6);
 const source = await buffer(new URL('./expressions.bin',import.meta.url));
 const idle = idleSampler(source);
 const guide = floats(7), track = floats(10);
 const distance = (a,b)=>Math.hypot(...a.map((x,j)=>x-b[j]));
-assert.deepEqual([rate,nIdle,nWelcome,nRoom],[fps,2152,240,duration*fps]);
+assert.deepEqual([rate,nIdle,nWelcome,nRoom,nCold],[fps,2152,240,duration*fps,coldDuration*coldRate]);
 const start = arms(rig,0,0,0).slice();
 const mixed = arms(rig,1.52,164.23,.46).slice();
 arms(rig,0,0,0,1.2);
@@ -105,23 +106,26 @@ function inspect(palette,side) {
   assert.ok(shoulder[1]-palm[1]>480 && Math.abs(shoulder[2]-palm[2])<125,'hand hangs below arm');
   return palm;
 }
-for (const [clip,length] of [['idle',nIdle],['welcome',nWelcome],['room',nRoom]]) {
+for (const [clip,length] of [['idle',nIdle],['welcome',nWelcome],['room',nRoom],['cold',nCold]]) {
   const paths = [[],[]];
   for (let i=0; i<length; i++) {
-    const t = i/fps;
+    const cold=clip==='cold';
+    const dt=1/(cold ? coldRate : fps);
+    const t=i*dt;
     input[12] = clip==='welcome' ? 1 : 0;
     input[13] = i;
     if (clip==='idle') idle(t,guide,input,false);
     if (clip==='room') roomPose(t,input,track,guide);
-    avatar_update(1/fps);
-    const m = arms(rig,t,i,input[12],clip==='room' ? t : null);
+    if (cold) coldPose(t,input,track,guide);
+    avatar_update(dt);
+    const m = arms(rig,t,i,input[12],clip==='room' || cold ? t : null,cold);
     for (const [side,path] of paths.entries()) path.push(inspect(m,side));
   }
   for (const path of paths) {
     if (clip==='idle') path.push(path[0]);
     const lateral = path.map(p=>p[0]);
-    if (clip!=='room') assert.ok(Math.max(...lateral)-Math.min(...lateral)>12,'free lateral swing');
-    assert.ok(path.slice(1).every((p,i)=>distance(p,path[i])<24),'continuous hand motion in '+clip);
+    if (clip==='idle' || clip==='welcome') assert.ok(Math.max(...lateral)-Math.min(...lateral)>12,'free lateral swing');
+    assert.ok(path.slice(1).every((p,i)=> (clip==='cold' && edits.includes(i+1)) || distance(p,path[i])<24),'continuous hand motion in '+clip);
   }
 }
-console.log('Standing mesh, joins, floor, orbit and bilateral arm motion passed for',nIdle+nWelcome+nRoom,'frames');
+console.log('Standing mesh, joins, floor, orbit and bilateral arm motion passed for',nIdle+nWelcome+nRoom+nCold,'frames');
