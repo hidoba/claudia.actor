@@ -65,7 +65,6 @@ pub const Affine = struct {
     }
 };
 
-const far = 3000;
 /// Orbit turns around this point and zoom keeps it in place on screen: the middle of the face, inside the head.
 const pivot = Vec{ 0, -30, -50 };
 /// Orbit shows everything this much lower than the photos, as a part of the picture height, so his face is nearer the middle.
@@ -92,6 +91,7 @@ pub const Shot = struct {
     yaw: f32,
     pitch: f32,
     zoom: f32,
+    bottom_inset: f32 = 0,
     pan_y: f32 = 0, // fraction of the full frame height at 1x, positive down
     /// 0 = orbit, 1..5 = reference view (4 = profile, 5 = back).
     camera: u32,
@@ -113,29 +113,41 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const take = types.studio and shot.performance;
     const v = if (take) [6]f32{ 0, 0.029670597, 0, 4.675273, 80.38196, -1212.5857 } else fit.views[0];
     const rest = if (take) Affine.euler(v[0], v[1], v[2]).carrying(@splat(0), v[3..6].*) else referenceView(if (orbit) 0 else @min(shot.camera, fit.views.len) - 1);
-    // Rotate around the original skull centre, even during the lean.
-    const focus = shot.focus;
     const tracking = take and orbit and shot.distance > 0;
+    // Beyond the original portrait range, dolly back at a fixed focal length.
+    // Lower the orbit centre toward the waist as the feet come into view.
+    const wide = take and orbit and !tracking and shot.zoom < 0.91;
+    const ratio = if (wide) 0.91 / @max(0.16, shot.zoom) else 1;
+    const pull = @min(1, (ratio - 1) / (0.91 / 0.18 - 1));
+    // Ease the whole figure into the unobstructed space above playback.
+    const inset = pull * pull * shot.bottom_inset;
+    const distance = ratio / (1 - 1.25 * @max(0, inset - 0.1));
+    const centre: Vec = .{ -5, -788, -97 };
+    const focus = shot.focus + scale(centre - shot.focus, pull);
+    const c = rest.apply(shot.focus);
+    const target: Vec = .{ c[0] * (1 - pull), c[1] * (1 - pull), c[2] * distance };
+    const far: f32 = if (wide) 14000 else 3000;
     // The handheld close-up puts the lens about 160 mm from the face.
     // Give the nose, brows and bangs room in front of the focus target.
     const near: f32 = if (tracking) std.math.clamp(shot.distance - 100, 30, 300) else 300;
+    // Do not orbit the camera under the studio floor at long distances.
+    const pitch = if (wide) @max(v[1] + shot.pitch, -(focus[1] + 1540 - @abs(target[1])) / -target[2]) else v[1] + shot.pitch;
     const view = if (tracking)
         Affine.euler(shot.yaw, shot.pitch, shot.roll).carrying(focus, .{ 0, 0, -shot.distance })
     else if (orbit)
-        Affine.euler(v[0] + shot.yaw, v[1] + shot.pitch, v[2]).carrying(focus, rest.apply(focus))
+        Affine.euler(v[0] + shot.yaw, pitch, v[2]).carrying(focus, target)
     else
         rest;
-    const zoom = if (orbit) shot.zoom else 1;
+    const zoom = if (wide) 0.91 else if (orbit) shot.zoom else 1;
 
     const sy: f32 = if (take) 3120.0 / 480.0 else fit.focal / (fit.image_size[1] / 2.0);
     // Independently fit the horizontal gate to the outer eye corners.
     const sx = sy * shot.height / shot.width * @as(f32, if (shot.desk_light) 1.027 else 1);
-    const c = rest.apply(focus);
     // Only the moving take uses the off-centre 960 px film gate.
     const shift_y = if (take) 40.0 / 960.0 else @as(f32, if (orbit) 2 * lower else 0);
     // Shift the film gate, keeping the orbit pivot, focus depth and gaze fixed.
-    const pan = if (orbit) 2 * zoom * shot.pan_y else 0;
-    const shift: [2]f32 = if (tracking) @splat(0) else .{ (1 - zoom) * sx * c[0] / c[2], (1 - zoom) * sy * c[1] / c[2] + shift_y + pan };
+    const pan = if (orbit) 2 * shot.zoom * shot.pan_y else 0;
+    const shift: [2]f32 = if (tracking) @splat(0) else .{ (1 - pull) * (1 - zoom) * sx * c[0] / c[2], (1 - pull) * ((1 - zoom) * sy * c[1] / c[2] + shift_y) + pan - inset };
     inline for (.{ view.x, view.y, view.z, view.t }, 0..) |axis, i| {
         frame.view_proj[4 * i ..][0..4].* = .{
             zoom * sx * axis[0] + shift[0] * axis[2],
@@ -154,7 +166,7 @@ pub fn place(frame: *types.Frame, shot: Shot) Affine {
     const t: Vec = @splat(sunny * sunny * (3 - 2 * sunny));
     frame.sun_color[0..3].* = sun_color + t * (sunny_color - sun_color);
     if (types.studio) {
-        studioFlash(frame, if (shot.desk_light) desk_flash else if (shot.wide_light) wide_flash else flash);
+        studioFlash(frame, if (shot.desk_light) desk_flash else if (shot.wide_light) wide_flash else flash, pull);
         if (shot.wide_light) frame.sun_color[0..3].* = .{ 1.71, 1.455, 1.174 };
         if (shot.desk_light) frame.sun_color[0..3].* = .{ 1.905, 1.645, 1.457 };
         // Restore the room on exit. The W components also drive the eyes,
@@ -237,15 +249,15 @@ const sh = if (types.studio) [9][3]f32{
 };
 
 /// Keep the flash and its shadow volume fixed on the studio stage.
-fn studioFlash(frame: *types.Frame, at: Vec) void {
+fn studioFlash(frame: *types.Frame, at: Vec, wide: f32) void {
     const direction = normalize(at);
     const right = normalize(cross(.{ 0, 1, 0 }, direction));
     const x = scale(right, 1.0 / 300.0);
-    const y = scale(cross(direction, right), 1.0 / 360.0);
+    const y = scale(cross(direction, right), 1.0 / (360.0 + 645.0 * wide));
     // The forward lean puts the fringe beyond the original 390 mm
     // half-depth. Leave room for the swinging tips on both sides.
     const z = scale(direction, -1.0 / 1120.0);
-    const centre: Vec = .{ 0, -120, -40 };
+    const centre: Vec = .{ 0, -120 - 635 * wide, -40 };
     inline for (0..3) |i| {
         frame.sun_view_proj[4 * i ..][0..4].* = .{ x[i], y[i], z[i], 0 };
     }
@@ -260,7 +272,7 @@ pub fn expose(frame: *types.Frame, sample: f32) void {
     const r = @sqrt(sample / 15.0);
     const x = scale(.{ 73.56943, -1.28774, -1.68526 }, r * @cos(2.7 * angle));
     const y = scale(.{ 1.05988, 59.58601, 0.73777 }, r * @sin(2.7 * angle));
-    studioFlash(frame, flash + x + y);
+    studioFlash(frame, flash + x + y, 0);
     const m = &frame.view_proj;
     inline for (0..4) |i| {
         m[4 * i] += 1.46 * r * @cos(angle) * frame.viewport[2] * m[4 * i + 3];
@@ -272,7 +284,7 @@ pub fn expose(frame: *types.Frame, sample: f32) void {
 pub fn light(frame: *types.Frame, vertices: []const types.Vertex) void {
     for (&frame.sh, sh) |*out, c| out.* = c ++ .{0};
     frame.params[0] = 1;
-    if (types.studio) return studioFlash(frame, flash);
+    if (types.studio) return studioFlash(frame, flash, 0);
     const right = normalize(cross(.{ 0, 1, 0 }, sun_dir));
     const up = cross(sun_dir, right);
     var lo: Vec = @splat(std.math.inf(f32));

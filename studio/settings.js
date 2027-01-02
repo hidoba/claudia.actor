@@ -37,7 +37,7 @@ export function readSettings(search = globalThis.location?.search) {
   const stop = Number(value('aperture')?.replace(/^f\//,''));
   if (stops.includes(stop)) settings.aperture = stop;
   // The chosen recording provides the upper bound on the playhead.
-  for (const [key,min,max] of [['time',0,Infinity],['zoom',.91,4],['panY',-.45,.45],['pitch',-maxPitch,maxPitch],['yaw',-360,360]]) {
+  for (const [key,min,max] of [['time',0,Infinity],['zoom',.16,4],['panY',-.45,.45],['pitch',-maxPitch,maxPitch],['yaw',-360,360]]) {
     const raw = value(key);
     if (raw && Number.isFinite(Number(raw))) settings[key] = Math.min(max,Math.max(min,Number(raw)));
   }

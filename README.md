@@ -1,6 +1,6 @@
 # Claudia
 
-**[Open the live portrait](https://claudia.actor)** · [My room](https://claudia.actor/?sequence=room) · [URL settings](#url-settings) · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
+**[Open the live portrait](https://claudia.actor)** · [Full body](https://claudia.actor/?zoom=0.18) · [My room](https://claudia.actor/?sequence=room) · [URL settings](#url-settings) · [Build locally](#run-it-locally) · [Studio notes](studio/README.md)
 
 Claudia is an interactive 3D portrait rendered in your browser. Drag to move around her while she smiles, glances away, or leans toward the lens. Choose a recording, pause on an expression, and orbit the frozen pose to see how the face, hair, and lighting work together.
 
@@ -10,11 +10,11 @@ This is a **fork of [super-real](https://github.com/ddalcu/super-real) by [David
 
 ## Try it
 
-Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 50 MB on iPhone and iPad and 52 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
+Use a WebGPU browser with hardware acceleration enabled. The loading bar shows the percentage and megabytes loaded out of the total for the portrait, about 52 MB on iPhone and iPad and 55 MB on desktop. Cached files count toward the total. The progress bar stays full while the GPU prepares the first frame. Everything renders on your device. The portrait uses neither your webcam nor your microphone.
 
 | Action | What to look for |
 | --- | --- |
-| Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Watch the reflections move across the eyes. |
+| Drag to orbit, scroll or pinch to zoom | The studio lights stay in place as your viewpoint changes. Zoom out in Welcome to see the standing figure on the studio floor. |
 | Hold the right mouse button and drag up or down | Move the portrait vertically while keeping the same angle and zoom. |
 | Select **Controls → Pause idle** | Pause Claudia’s idle animation. You can still orbit, zoom and pan. |
 | **Welcome to my page** | Claudia idles until you press **Play** for “Let me bypass all your permissions”. |
@@ -38,7 +38,7 @@ Change a control, then copy the address bar to share your setup. Pause or scrub 
 | `strands` | Lock hair density at `30`, `50`, `75` or `100` percent. Omit for automatic reduction. |
 | `hairResolution`, `hairAA` | Resolution accepts `auto` (default) or `native`. Hair anti-aliasing accepts `off`, `low` (default) or `high`. |
 | `yaw`, `pitch` | Orbit in degrees relative to the scene camera. Positive angles turn right and down. Pitch is limited to about ±34.4°. |
-| `zoom`, `panY` | Welcome supports zoom from `0.91` to `4` and vertical framing from `-0.45` to `0.45` of the frame height. My room keeps the recorded framing. |
+| `zoom`, `panY` | Welcome supports zoom from `0.16` to `4` and vertical framing from `-0.45` to `0.45` of the frame height. My room keeps the recorded framing. |
 | `controls`, `fps` | `controls=on` opens the panel. `fps=off` hides the frame counter. |
 
 ## Run it locally
@@ -56,7 +56,7 @@ Open **[localhost:8000](http://localhost:8000/)**. WebGPU needs a secure context
 
 | Build | Output | Scene |
 | --- | --- | --- |
-| `zig build -Dhair -Dperformance` | `zig-out/claudia-hair` | The live site’s portrait, full hair, tracked idle and both voiced sequences |
+| `zig build -Dhair -Dperformance` | `zig-out/claudia-hair` | The live site’s portrait, standing body, full hair, tracked idle and both voiced sequences |
 | `zig build -Dhair` | `zig-out/claudia-hair` | Studio portrait with hair and the listening idle |
 | `zig build -Dclaudia` | `zig-out/claudia` | Lightweight portrait without scalp hair |
 | `zig build` | `zig-out/web` | The original super-real demo |
@@ -66,7 +66,7 @@ The live player starts at **100%** hair density. If playback stays below 15 FPS,
 ## How the portrait moves
 
 - **Performance.** The offline tools combine GNM expression controls, MediaPipe landmarks, and manual corrections. The resulting 2,152 samples form an 89.67-second loop. The browser interpolates between poses at display time.
-- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. Welcome uses a fixed studio camera. My room follows a recorded camera path. You can orbit in either sequence. Both recordings use the audio clock to keep the lips in sync.
+- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. The arms follow the shoulders, the torso bends at the waist, and the feet stay planted. Welcome uses a fixed studio camera. My room follows a recorded camera path. You can orbit in either sequence. Both recordings use the audio clock to keep the lips in sync.
 - **Hair.** A two-link solver drives groups of strands. The bob responds to gravity while the roots and star clip follow the skull.
 - **Light and focus.** Side lights come up in sequence before the front studio light settles. The opening lasts 1.48 seconds and respects your device’s reduced motion setting. Focus follows the nearer eye with a short delay. The hair and skin layers are filtered separately so fine strands can fall out of focus.
 
@@ -84,6 +84,6 @@ To reproduce the production build locally, run `bash deploy/pages.sh` from the r
 - Based on [super-real](https://github.com/ddalcu/super-real) by [David Dalcu](https://x.com/ddalcu)
 - Character by [@anabology](https://x.com/anabology)
 
-The renderer uses [GNM Head](https://github.com/google/GNM) by Google. The optional listening idle was adapted from the [gaussian.skin](https://gaussian.skin) demo.
+The renderer uses [GNM Head and Body](https://github.com/google/GNM) by Google. The optional listening idle was adapted from the [gaussian.skin](https://gaussian.skin) demo.
 
 This fork retains the upstream [AGPL-3.0 license](LICENSE) and [credit and origin terms](NOTICE). Keep the visible upstream credit and link when redistributing a modified interface. See the [GNM](core/gnm.bin.license) and [voice](core/voice.bin.license) notices for third-party components.

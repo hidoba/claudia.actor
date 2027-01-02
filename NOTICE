@@ -25,6 +25,9 @@ Work by others, under its own license
   core/voice.bin.license.
 - core/gnm.bin comes from GNM Head 4 by Google (https://github.com/google/GNM), under the Apache License 2.0, and was changed: only the
   quads that show, sorted, with v flipped. The terms are in core/gnm.bin.license.
+- studio/body.bin uses Claudia's fitted body and clothing with weights derived from Google's GNM Body 4
+  (https://github.com/google/GNM). The standing mesh is trimmed at the portrait join and repacked for WebGPU.
+  GNM is under the Apache License 2.0 in core/gnm.bin.license.
 - web/face/face.bin and web/face/patch.bin are made from GNM Head 4 and its landmark model, also by Google and under the Apache License 2.0
   (terms in core/gnm.bin.license), and face.bin from his own shapes too.
   The page downloads that model from Hugging Face and LiteRT.js, by Google under the same license, from jsDelivr on request.

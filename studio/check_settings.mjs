@@ -15,6 +15,8 @@ assert.equal(readSettings('?strands=100').strands,100);
 assert.equal(readSettings('?time=0').time,0);
 assert.equal(readSettings('?time=-1').time,0);
 assert.equal(readSettings('?zoom=99').zoom,4);
+assert.equal(readSettings('?zoom=.18').zoom,.18);
+assert.equal(readSettings('?zoom=0').zoom,.16);
 assert.equal(readSettings('?panY=-8').panY,-.45);
 for (const aperture of stops) assert.equal(readSettings('?aperture='+aperture).aperture,aperture);
 

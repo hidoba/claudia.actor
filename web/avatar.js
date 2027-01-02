@@ -157,10 +157,11 @@ async function createRenderer(device) {
   const images = TEXTURES.map(([, name, encoding]) => Promise.all((encoding ? [''] : ['-x', '-y', '-z', '-w'])
     .map(plane => decode(`textures/${name}${plane}.avif`))));
   const booting = core ?? boot();
+  const standing = dialogue ? import('./body.js').then(m=>m.loadBody(device,load)) : undefined;
   const cut = withGroom ? Promise.all([import('./groom.js'), load(mobile ? 'groom-mobile.bin' : 'groom.bin')]) : undefined;
   // Observe early rejections while fetching shaders. The awaits below report
   // errors through start(), which can distinguish a lost device from a bad asset.
-  Promise.all([...images, booting, cut]).catch(() => {});
+  Promise.all([...images, booting, cut, standing]).catch(() => {});
   const text = async name => [name, await (await load(`shaders/${name}.wgsl`)).text()];
   const fetched = Promise.all(['common', 'lighting', ...SHADERS].map(text));
 
@@ -283,7 +284,13 @@ async function createRenderer(device) {
   surfaces.catch(() => {}); // awaited alongside groomReady after booting
   core = await booting;
   const { memory, avatar_buffer, avatar_buffer_len } = core;
-  const buffer = (kind, usage) => device.createBuffer({ size: avatar_buffer_len(kind), usage: usage | GPUBufferUsage.COPY_DST });
+  const body = await standing;
+  if (body && (body.base*24 !== avatar_buffer_len(VERTICES) || body.base*16 !== avatar_buffer_len(STATICS) ||
+      avatar_buffer_len(11) !== 5*64)) throw Error('Body and portrait versions differ');
+  const extra = body ? [0,body.count*24,body.count*16,body.indexBytes] : [];
+  const buffer = (kind, usage) => device.createBuffer({
+    size: avatar_buffer_len(kind) + (extra[kind] ?? 0), usage: usage | GPUBufferUsage.COPY_DST,
+  });
   const frame = buffer(FRAME, GPUBufferUsage.UNIFORM);
   const vertices = buffer(VERTICES, GPUBufferUsage.VERTEX | (withGroom ? GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE : 0));
   const statics = buffer(STATICS, GPUBufferUsage.VERTEX);
@@ -404,6 +411,9 @@ async function createRenderer(device) {
     (list[i] === TEAR ? tears : opaque).push({ pipeline: materials[list[i]], first: list[i + 1], count: list[i + 2] });
   }
   const shadows = opaque.map(part => ({ ...part, pipeline: shadowPipeline }));
+  const portraitParts = opaque.length;
+  const poseBody = body?.connect(vertices,statics,indices,avatar_buffer_len(INDICES),
+    new Float32Array(memory.buffer,avatar_buffer(11),5*16),materials,opaque,shadows,shadowPipeline);
   const drawParts = (pass, parts) => {
     for (let i = 0; i < parts.length; i++) {
       pass.setPipeline(parts[i].pipeline);
@@ -534,7 +544,8 @@ async function createRenderer(device) {
     try {
       const { createMotion } = await import('./motion.js');
       motion = await createMotion({device, pipeline, bind, buffer, shaderLayout:shadowLayout, screen, canvasFormat, attribute,
-        frame, vertices, indices, parts:opaque, input, uniforms, cutPose, vertexKind:VERTICES, enabled:()=>blur});
+        frame, vertices, indices, parts:opaque, input, uniforms, cutPose, vertexKind:VERTICES, enabled:()=>blur,
+        poseBytes:()=>opaque.length === portraitParts ? skinPose.byteLength : vertices.size});
     } catch (error) {
       console.warn('Motion blur unavailable',error);
     }
@@ -628,6 +639,9 @@ async function createRenderer(device) {
     }
     output.view = plate?.view ?? context.getCurrentTexture().createView();
     const encoder = device.createCommandEncoder();
+    // Skip the hidden geometry at portrait distance and in the directed room.
+    const wide = input[4] < .93 || Math.abs(input[3]) > .12 || input[input.length-1] < -.02;
+    poseBody?.(encoder,wide && !plate && !movement.macro,refresh);
     if (refresh) poseFibres?.(encoder);
     groom?.light(encoder);
     if (faceSize) faceShadows(encoder, !!movement.macro && !plate);
@@ -702,7 +716,7 @@ export const view = { yaw: 0, pitch: 0, zoom: 1, panY: 0 };
 if (studio && !(dialogue && settings.sequence === 'room')) {
   view.yaw = settings.yaw * Math.PI/180;
   view.pitch = settings.pitch * Math.PI/180;
-  view.zoom = settings.zoom;
+  view.zoom = dialogue ? settings.zoom : Math.max(.91,settings.zoom);
   view.panY = settings.panY;
 }
 const goal = { ...view };
@@ -747,6 +761,16 @@ export const afterFrame = new Set(); // notified when the GPU finishes a submitt
 export const movement = { paused: false, sample: false, macro: null, seekId: 0 };
 let last = 0;
 let capturing = false;
+let measuredPlayer = null, measuredWidth = 0, measuredHeight = 0;
+function fitPlayer() {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (measuredPlayer && measuredWidth === width && measuredHeight === height) return;
+  measuredPlayer = document.querySelector('#performance');
+  if (!measuredPlayer || !height) return;
+  measuredWidth = width;
+  measuredHeight = height;
+  core.avatar_set_inset(1 - measuredPlayer.getBoundingClientRect().top/height);
+}
 export async function renderPortrait() {
   if (capturing || !draw?.capture || input[12] || movement.macro) throw Error('Stop playback before capturing Portrait F');
   capturing = true;
@@ -772,6 +796,7 @@ export function frame(now, supersample = 1) {
   input[2] = view.yaw;
   input[3] = view.pitch;
   input[4] = view.zoom;
+  if (dialogue && view.zoom < .91) fitPlayer();
   if (studio) input[input.length - 1] = view.panY;
   if (conversation.attentive) {
     input[5] = input[6] = 0;
@@ -840,7 +865,7 @@ const saveView = () => {
 };
 const zoomBy = factor => {
   if (movement.macro || !Number.isFinite(factor)) return;
-  goal.zoom = Math.min(4, Math.max(studio ? .91 : .7, goal.zoom * factor));
+  goal.zoom = Math.min(4, Math.max(dialogue ? .16 : studio ? .91 : .7, goal.zoom * factor));
   if (studio) {
     clearTimeout(zoomTimer);
     zoomTimer = setTimeout(saveView,180);

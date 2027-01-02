@@ -196,6 +196,38 @@ fn background_uv(d: vec3f) -> vec2f {
 
 // Shared by the studio background pass and the unfiltered backdrop in
 // the DOF composite. Both evaluate the same flash shadow at this pixel.
+// The studio sweep meets the soles at y = -1675.3 mm. The footprints are
+// in world space, so contact stays put while the camera orbits or pans.
+fn studio_floor(wall: vec3f, ray: vec3f, vignette: f32) -> vec3f {
+  let eye = frame.camera.xyz;
+  if (ray.y >= -.0001 || eye.y < -1675.3) { return wall; }
+  let hit = eye.xz + ray.xz*((-1675.3-eye.y)/ray.y);
+  let forward = dot(hit,normalize(eye.xz));
+  let sweep = smoothstep(-820.,-300.,forward);
+  if (sweep == 0.) { return wall; }
+  let p = vec2f(abs(hit.x+4.811),hit.y+8.824);
+  // Heel and forefoot use the fitted sole outlines, including toe-out.
+  let axis = vec2f(36.,198.);
+  let foot = p-vec2f(132.,-134.);
+  let u = saturate(dot(foot,axis)/dot(axis,axis));
+  let radius = mix(44.,58.,u);
+  let d = length(foot-u*axis)-radius;
+  let contact = 1.-smoothstep(-15.,34.,d);
+  let soft = exp(-max(0.,d)*.015);
+  // The key casts the lower leg and trainer away from the lamp.
+  let lamp = frame.sun_dir.xyz*frame.sun_dir.w;
+  let ankle = vec2f(select(-138.,128.,hit.x > -4.811),-119.);
+  let delta = hit-ankle;
+  let projection = (ankle-lamp.xz)/(lamp.y+1675.3);
+  let h = clamp(dot(delta,projection)/dot(projection,projection),0.,530.);
+  let spread = 38.+h*.26;
+  let shade = (1.-smoothstep(0.,530.,h))*
+    (1.-smoothstep(49.-spread,49.+spread,length(delta-h*projection)));
+  let grey = vec3f(.331,.35,.373)*(1.-.14*vignette);
+  let floor = grey*(1.-.67*contact)*(1.-.32*soft)*(1.-.44*shade);
+  return mix(wall,floor,sweep*smoothstep(1650.,2500.,length(eye)));
+}
+
 fn studio_wall(pixel: vec2f, direction: vec3f) -> vec3f {
   let ray = normalize(direction);
   let vignette = dot(pixel * frame.viewport.zw - .5, pixel * frame.viewport.zw - .5);
@@ -214,7 +246,12 @@ fn studio_wall(pixel: vec2f, direction: vec3f) -> vec3f {
         shadow += 1. - textureSampleCompareLevel(shadow_map, shadow_samp, sample_uv, .99999);
       }
     }
-    wall *= 1. - shadow * (.85/24.) * smoothstep(.53,.45,edge) * vec3f(.96,1.,1.07);
+    // Indirect light bounced from the floor softens the wall shadow at the cove.
+    let bounce = (1.-smoothstep(-1630.,-960.,pos.y))*smoothstep(1850.,3900.,length(frame.camera.xyz));
+    wall *= 1. - shadow * (.85/24.) * smoothstep(.53,.45,edge) * (1.-.86*bounce) * vec3f(.96,1.,1.07);
+  }
+  if (frame.sh[7].w == 0. && dot(frame.camera.xyz,frame.camera.xyz) > 1650.*1650.) {
+    return studio_floor(wall,ray,vignette);
   }
   // The lens widens onto the darker studio after the extreme close-up.
   if (frame.sh[7].w < 0.) {

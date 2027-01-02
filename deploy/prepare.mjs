@@ -24,14 +24,14 @@ async function asset(file) {
 }
 
 for (const name of ['avatar.wasm', 'idle.bin', 'performance.wav',
-  'warning.js', 'warning-track.js', 'warning.wav', 'warning-room.png', 'warning-light.bin',
+  'body.js', 'body.bin', 'warning.js', 'warning-track.js', 'warning.wav', 'warning-room.png', 'warning-light.bin',
   'avatar.js', 'worker.js', 'panel.js', 'settings.js', 'compile.js', 'groom.js', 'hair-dynamics.js',
   'packets.js', 'idle.js', 'performance.js', 'stream.js', 'lens.js', 'motion.js', 'portrait.js']) await asset(name);
 // Fail the build on a missing runtime dependency. Don't copy any extra
 // texture experiments or diagnostic outputs from a local build directory.
 const shaders = [
   'common', 'lighting', 'shadow', 'background', 'skin', 'eye', 'mouth', 'clothes',
-  'hair', 'sss', 'post', 'groom', 'groom_depth', 'groom_light', 'fibres', 'velocity', 'shutter', 'lens',
+  'body', 'hair', 'sss', 'post', 'groom', 'groom_depth', 'groom_light', 'fibres', 'velocity', 'shutter', 'lens',
 ];
 const textures = ['skin-albedo', 'enamel', 'eye', 'body'];
 for (const name of ['skin-detail', 'skin-micro', 'dental', 'lips']) {

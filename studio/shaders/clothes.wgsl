@@ -5,10 +5,11 @@ struct Cloth {
   @location(1) normal: vec3f,
   @location(2) weave: vec3f,
   @location(3) desk: vec3f,
+  @location(4) kind: f32,
 }
 
 @vertex fn vs(@builtin(vertex_index) vertex:u32, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) aux: vec2f) -> Cloth {
-  return Cloth(frame.view_proj * vec4f(p,1.), p, n, vec3f(uv,aux.y), desk_exposure(vertex).rgb);
+  return Cloth(frame.view_proj * vec4f(p,1.), p, n, vec3f(uv,aux.y), desk_exposure(vertex).rgb,aux.x);
 }
 
 fn cotton(in: Cloth) -> SceneOut {
@@ -20,7 +21,9 @@ fn cotton(in: Cloth) -> SceneOut {
   let relief = sin(thread) * (1.-smoothstep(1.6,3.8,fwidth(thread))) * (1.-.85*edge);
   let strap = smoothstep(56.,68.,abs(in.weave.x));
   let rib = mix(cos(3.62*in.weave.x), sin(2.95*in.weave.y+.41*abs(in.weave.x)), strap);
-  let hem = 1.+mix(.026,.11,strap)*edge*rib;
+  // Fade the ribbing as it falls below a pixel in the wide shot.
+  let weaveFade = 1.-smoothstep(1700.,3000.,length(frame.camera.xyz));
+  let hem = 1.+mix(.026,.11,strap)*edge*rib*weaveFade;
   let dye = select(mix(vec3f(.616,.747,.912),vec3f(.75,.81,.875),edge),
                    mix(vec3f(.76,.43,.36),vec3f(.018,.012,.014),edge),frame.sh[7].w == -2.);
   let color = hem * dye * (1.+.095*relief);
@@ -40,5 +43,28 @@ fn cotton(in: Cloth) -> SceneOut {
   return SceneOut(vec4f(color*light*select(vec3f(1.),indirect,frame.sh[7].w > .5),1.),vec4f(0.));
 }
 @fragment fn fs_shirt(in: Cloth) -> SceneOut { return cotton(in); }
-@fragment fn fs_leather(in: Cloth) -> SceneOut { return cotton(in); }
+// The standing study's black knit shorts, ribbed socks and warm white shoes.
+@fragment fn fs_leather(in: Cloth) -> SceneOut {
+  let view = normalize(frame.camera.xyz-in.pos);
+  let normal = normalize(in.normal);
+  let n = select(-normal,normal,dot(normal,view)>0.);
+  let k = in.kind;
+  let height = in.weave.z;
+  let phase = in.weave.x*21.2+.22*sin(height*1.6);
+  let rib = sin(phase)*(1.-smoothstep(1.7,4.9,fwidth(phase)));
+  let grazing = pow(1.-saturate(dot(view,n)),3.);
+  var color = vec3f(.73,.725,.767)*(1.+.045*rib);
+  if (k < 4.5) {
+    let hem = sin(3.21*height+.6*in.weave.x)*exp(-abs(height-81.)*.38);
+    color = select(vec3f(.0048,.0047,.0053),vec3f(.0031,.0032,.0042),k>3.5);
+    color *= 1.+.19*hem+.75*grazing;
+  } else if (k > 5.5) {
+    color = select(vec3f(.54,.51,.47),vec3f(.66,.62,.578),k>6.5);
+    if (k > 7.5) { color = vec3f(.718,.696,.646); }
+    color *= .78+.22*smoothstep(-3.,2.2,height);
+  }
+  let lamp = key_at(in.pos);
+  let key = lamp.gain*sun_shadow(in.pos,n)*saturate(.20+.80*dot(n,lamp.direction));
+  return SceneOut(vec4f(color*(ambient(n)+key*frame.sun_color.rgb),1.),vec4f(0.));
+}
 @fragment fn fs_metal(in: Cloth) -> SceneOut { return cotton(in); }

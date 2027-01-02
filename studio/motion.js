@@ -1,7 +1,7 @@
 // An optional velocity pass and a short, symmetric shutter on moving poses.
 // It reuses the already posed buffers and does not advance the animation.
 export async function createMotion({device, pipeline, bind, buffer, shaderLayout, screen, canvasFormat, attribute,
-    frame, vertices, indices, parts, input, uniforms, cutPose, vertexKind, enabled}) {
+    frame, vertices, indices, parts, input, uniforms, cutPose, vertexKind, enabled, poseBytes}) {
   const format = 'rg16float';
   const cameraLayout = [{binding:0,visibility:GPUShaderStage.VERTEX,buffer:{type:'uniform'}}];
   const layout = [...screen.layouts[1], {binding:2,visibility:GPUShaderStage.FRAGMENT,texture:{}},
@@ -18,7 +18,7 @@ export async function createMotion({device, pipeline, bind, buffer, shaderLayout
   const group = bind(shaderLayout,{buffer:frame});
   const camera = device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const cameraGroup = bind(cameraLayout,{buffer:camera});
-  let fieldPass, screenInputs, lastTime, lastMode;
+  let fieldPass, screenInputs, lastTime, lastMode, lastSize;
   const oldCut = new Float32Array(16);
   const oldView = new Float32Array(16);
   function projected(pose,offset,view=uniforms) {
@@ -51,12 +51,14 @@ export async function createMotion({device, pipeline, bind, buffer, shaderLayout
       const time=uniforms[35];
       const dt=time-lastTime;
       const active=enabled() && !plate && mode!==1 && mode!==2;
-      const valid=active && lastMode===mode && dt>.001 && dt<.074;
+      const size=poseBytes();
+      const valid=active && size===lastSize && lastMode===mode && dt>.001 && dt<.074;
       // Remember the held view too. Resuming after an orbit must not smear
       // the entire camera displacement across the first frame of speech.
-      const changed = lastMode!==mode || time!==lastTime ||
+      const changed = size!==lastSize || lastMode!==mode || time!==lastTime ||
         (directed && (uniforms[3]!==oldView[3] || uniforms[7]!==oldView[7] || uniforms[11]!==oldView[11]));
       lastMode=mode;
+      lastSize=size;
       lastTime=active ? time : undefined;
       if (!active) return;
       if (valid) {
@@ -90,7 +92,7 @@ export async function createMotion({device, pipeline, bind, buffer, shaderLayout
       if (changed) {
         oldView.set(uniforms.subarray(0,16));
         oldCut.set(cutPose.subarray(0,16));
-        encoder.copyBufferToBuffer(vertices,0,previous,0,vertices.size);
+        encoder.copyBufferToBuffer(vertices,0,previous,0,size);
       }
       if (valid) return drawScreen(shutter,screenInputs);
     },

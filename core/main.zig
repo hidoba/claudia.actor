@@ -53,6 +53,7 @@ const Avatar = struct {
     head: camera.Affine,
     // Buffer 10. Skull-space aim (mm), lens distance (mm), roll (rad).
     track: [5]f32,
+    bottom_inset: f32,
     /// The hair grows on the first skin part, which leads the vertex stream.
     skin_len: usize,
     skin_end: usize, // includes the neck and shoulders
@@ -119,6 +120,7 @@ const Avatar = struct {
         self.gpu_fibres = false;
         self.input = .{};
         self.track = @splat(0);
+        self.bottom_inset = 0;
         self.frame = std.mem.zeroes(types.Frame);
         camera.light(&self.frame, self.vertices[0..vertex_count]);
         self.update(0);
@@ -133,6 +135,7 @@ const Avatar = struct {
             .yaw = in.yaw,
             .pitch = in.pitch,
             .zoom = in.zoom,
+            .bottom_inset = self.bottom_inset,
             .pan_y = if (types.studio and !exposing) in.pan_y else 0,
             .camera = @trunc(in.camera),
             .performance = stage,
@@ -148,7 +151,7 @@ const Avatar = struct {
         // SSS uses partial coverage to recognize silhouette pixels.
         // From behind, even the fully covered shoulders can be closer
         // than the eyes by several hundred mm. Bound all posed skin.
-        var closest: f32 = 3000;
+        var closest: f32 = 16000;
         for (self.vertices[0..self.skin_end]) |v| {
             closest = @min(closest, -view.apply(v.pos)[2]);
         }
@@ -275,6 +278,7 @@ const Avatar = struct {
             8 => if (types.studio) std.mem.asBytes(&self.groom.uniform) else &.{},
             9 => if (types.studio) @constCast(std.mem.sliceAsBytes(self.hair.strands)) else &.{},
             10 => if (has_take) std.mem.asBytes(&self.track) else &.{},
+            11 => if (has_take) std.mem.asBytes(&self.take.body_pose) else &.{},
             else => &.{},
         };
     }
@@ -309,6 +313,9 @@ export fn avatar_gpu_fibres(enabled: u32) void {
     // Device recovery can happen during a pause, with no new pose to solve.
     if (avatar.gpu_fibres and enabled == 0) avatar.hair.update(avatar.vertices[0..avatar.skin_len], avatar.strands);
     avatar.gpu_fibres = types.studio and enabled != 0;
+}
+export fn avatar_set_inset(fraction: f32) void {
+    avatar.bottom_inset = std.math.clamp(fraction, 0, 0.4);
 }
 export fn avatar_update(dt_seconds: f32) void {
     avatar.update(dt_seconds);

@@ -44,10 +44,10 @@ export function optics(frame, distance, aperture, zoom, supersample = 1) {
   // Remove the off-axis principal point shift from the projection row.
   const shift = frame[1]*frame[3] + frame[5]*frame[7] + frame[9]*frame[11];
   const sy = Math.hypot(frame[1]-shift*frame[3],frame[5]-shift*frame[7],frame[9]-shift*frame[11]);
-  // Use a 24 mm vertical sensor. Orbit zoom crops the existing image.
+  // Use a 24 mm vertical sensor. The wide range dollies at the portrait’s widest lens.
   // Wide uses the full gate of a short lens. Other modes crop the
   // studio lens, including the long-lens push in Macro.
-  const focal = 12*sy/(frame[95] <= -2 ? 1 : zoom);
+  const focal = 12*sy/(frame[95] <= -2 ? 1 : Math.max(.91,zoom));
   const pixels = .5*sy*frame[45];
   frame[113] = distance;
   frame[114] = .5*pixels*focal/(aperture*Math.max(1,distance-focal));

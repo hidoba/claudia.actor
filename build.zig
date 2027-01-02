@@ -49,7 +49,8 @@ pub fn build(b: *std.Build) void {
         _ = site.addCopyFile(b.path("studio/stream.js"), "stream.js");
     }
     if (room) {
-        for ([_][]const u8{ "warning-room.png", "warning-light.bin", "warning.wav", "warning.js", "warning-track.js" }) |file| {
+        _ = site.addCopyFile(b.path("studio/shaders/body.wgsl"), "shaders/body.wgsl");
+        for ([_][]const u8{ "body.js", "body.bin", "warning-room.png", "warning-light.bin", "warning.wav", "warning.js", "warning-track.js" }) |file| {
             _ = site.addCopyFile(b.path(b.fmt("studio/{s}", .{file})), file);
         }
     }
@@ -88,6 +89,11 @@ pub fn build(b: *std.Build) void {
 
     // zig build test: every file in core/ is its own test root.
     const test_step = b.step("test", "Test every file in core/");
+    if (room) {
+        const standing = b.addSystemCommand(&.{ "node", "studio/check_body.mjs" });
+        standing.addFileArg(wasm.getEmittedBin());
+        test_step.dependOn(&standing.step);
+    }
     if (claudia) {
         const check = b.addSystemCommand(&.{ "node", "studio/check.mjs" });
         check.addFileArg(wasm.getEmittedBin());

@@ -119,6 +119,7 @@ const BakedMotion = struct {
     recorded: []align(1) const [4]Key,
     idle: []align(1) const [4]IdleKey,
     arms: []align(1) const [4]ArmKey,
+    pivots: [2][3]f32,
     links: []const Link,
     collar: []const Clavicle,
 
@@ -166,7 +167,7 @@ const BakedMotion = struct {
                 if (w > 0) try collar.append(gpa, .{ .vertex = offset + @as(u32, @intCast(j)), .side = @intFromBool(v.pos[0] < 0), .weight = w });
             }
         }
-        return .{ .collar = collar.items, .recorded = motion, .arms = arms, .idle = idle, .links = links };
+        return .{ .pivots = pivots, .collar = collar.items, .recorded = motion, .arms = arms, .idle = idle, .links = links };
     }
 
     // The collar, exposed skin and shirt share the clavicle weights. Apply
@@ -433,6 +434,37 @@ pub const Take = struct {
     neck: []align(1) const Binding,
     opening: [4]Affine,
     hair: Affine = .{},
+    body_pose: [5][16]f32 = undefined,
+
+    fn matrix(bone: Affine) [16]f32 {
+        var result: [16]f32 = @splat(0);
+        inline for (.{ bone.x, bone.y, bone.z, bone.t }, 0..) |axis, i| {
+            result[4 * i ..][0..3].* = axis;
+        }
+        result[15] = 1;
+        return result;
+    }
+
+    // Chest and shoulder frames come directly from the portrait. The source
+    // tracks end at the upper arm. Constrain the continuation against the
+    // fitted hip so an inward shrug cannot pull a hand through the shorts.
+    fn saveBodyPose(self: *Take, chest: Affine, arms: ArmKey) void {
+        self.body_pose[0] = matrix(chest);
+        for (arms, self.motion.pivots, 0..) |q, pivot, i| {
+            const side: f32 = if (i == 0) 1 else -1;
+            const arm = chest.after(joint(.{ .q = q, .position = pivot }, pivot));
+            self.body_pose[1 + i] = matrix(arm);
+            const upper = arm.apply(.{ side * 165 - 1, -320, -118 });
+            const wrist = arm.apply(.{ side * 216 - 1, -710, -47 });
+            const radius = 226 - 38 * BakedMotion.fade((wrist[2] + 58) / 110);
+            const overlap = radius - side * (wrist[0] + 4.811);
+            // Smooth positive part with a 10 mm transition at contact.
+            const correction = 0.5 * (overlap + @sqrt(overlap * overlap + 100));
+            const angle = side * correction / @max(300, upper[1] - wrist[1]);
+            const swing = Affine.euler(0, 0, angle).carrying(upper, upper);
+            self.body_pose[3 + i] = matrix(swing.after(arm));
+        }
+    }
 
     pub fn init(gpa: Allocator, temp: Allocator, parts: []const types.Part) !Take {
         var reader = Reader{ .data = @embedFile("performance.bin") };
@@ -749,6 +781,7 @@ pub const Take = struct {
             self.bank.blend(&face, bank, live, 1, vertices);
             self.skinNeck(idle, vertices);
             self.motion.apply(idle[0], base_pose.arms, vertices);
+            self.saveBodyPose(idle[0], base_pose.arms);
             self.motion.raiseShoulders(idle[0], base_pose.elevation, 1, vertices);
             if (base_pose.desk) {
                 // Concentrate the brow lift towards the glabella, while
@@ -813,6 +846,7 @@ pub const Take = struct {
         self.skinNeck(bones, vertices);
         const arms = blendArms(base_pose.arms, sample(ArmKey, self.motion.arms, frame), amount);
         self.motion.apply(bones[0], arms, vertices);
+        self.saveBodyPose(bones[0], arms);
         self.motion.raiseShoulders(bones[0], base_pose.elevation, 1 - amount, vertices);
         pose.weights = @splat(0);
         inline for (.{ types.Channel.eyes_closed_r, types.Channel.eyes_closed_l }, .{ types.Channel.eyes_look_up_r, types.Channel.eyes_look_up_l }, 0..) |blink, up, i| {
