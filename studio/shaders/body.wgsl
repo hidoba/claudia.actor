@@ -3,7 +3,9 @@
 struct Pose {
   chest: mat4x4f,
   shoulder: array<mat4x4f,2>,
-  arm: array<mat4x4f,2>,
+  upper: array<mat4x4f,2>,
+  forearm: array<mat4x4f,2>,
+  hand: array<mat4x4f,2>,
 }
 override BASE: u32;
 @group(0) @binding(0) var<storage,read> rest: array<vec4u>;
@@ -27,7 +29,15 @@ fn standing(@builtin(global_invocation_id) id: vec3u) {
   if (arm > 0.) {
     let side = select(1u,0u,p.x>0.);
     let blend = smoothstep(321.,415.,-p.y);
-    let joint = pose.shoulder[side]*(1.-blend) + pose.arm[side]*blend;
+    let jointWeight = s.w>>24u;
+    var joint = pose.shoulder[side]*(1.-blend) + pose.upper[side]*blend;
+    if (jointWeight > 128u) {
+      let wrist = f32(jointWeight-128u)/127.;
+      joint = pose.forearm[side]*(1.-wrist) + pose.hand[side]*wrist;
+    } else if (jointWeight != 0u) {
+      let elbow = f32(jointWeight)/128.;
+      joint = joint*(1.-elbow) + pose.forearm[side]*elbow;
+    }
     pos = mix(pos,(joint*vec4f(p,1.)).xyz,arm);
     nor = mix(nor,(joint*vec4f(n,0.)).xyz,arm);
   }

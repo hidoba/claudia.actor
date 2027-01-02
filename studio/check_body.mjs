@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { decodeBody } from './body.js';
+import { createArms, joints, point } from './arms.js';
+import { idleSampler } from './idle.js';
+import { sample as roomPose, duration, fps } from './warning.js';
 
 const { instance } = await WebAssembly.instantiate(await readFile(process.argv[2]));
 const { memory, avatar_init, avatar_buffer, avatar_buffer_len, avatar_update,
@@ -12,7 +15,7 @@ const packet = await readFile(new URL('./body.bin',import.meta.url));
 const {base,count,ranges,indices,data,statics} = await decodeBody(new Blob([packet]));
 assert.equal(mesh.length,6*base);
 assert.equal(floats(2).length,4*base);
-assert.equal(rig.length,5*16);
+assert.equal(rig.length,3*16);
 assert.ok(statics.every(Number.isFinite));
 let first = 0;
 for (const [i,n] of ranges.entries()) {
@@ -26,8 +29,10 @@ for (const [i,n] of ranges.entries()) {
   } else assert.ok(part.every(x=>x>=base));
 }
 const short = new Int16Array(data.buffer);
+const weights = [new Set(),new Set()];
 let sole = Infinity;
 for (let i=0; i<count; i++) {
+  if (data[i*16+9] && data[i*16+14]===0) weights[short[i*8]>0 ? 0 : 1].add(data[i*16+15]);
   if (data[i*16+14]===6) {
     assert.equal(data[i*16+9],0,'feet are planted');
     sole = Math.min(sole,short[i*8+1]/16-22.36);
@@ -69,4 +74,54 @@ input[13]=204;
 avatar_update(0);
 assert.notDeepEqual(rig,pose);
 assert.ok(rig.every(Number.isFinite));
-console.log('Standing mesh, live joins, floor, orbit, framing and pose continuity passed');
+for (const w of weights) {
+  assert.ok(w.has(0) && w.has(128) && w.has(255),'skin includes upper arm, forearm and palm');
+  assert.ok([...w].some(x=>x>0 && x<128) && [...w].some(x=>x>128 && x<255),'soft elbow and wrist');
+}
+
+const buffer = async path=>new Blob([await readFile(path)]).arrayBuffer();
+const curves = await buffer(process.argv[3]);
+const arms = createArms(curves);
+const [,rate,nIdle,nWelcome,nRoom] = new Uint32Array(curves,0,5);
+const source = await buffer(new URL('./expressions.bin',import.meta.url));
+const idle = idleSampler(source);
+const guide = floats(7), track = floats(10);
+const distance = (a,b)=>Math.hypot(...a.map((x,j)=>x-b[j]));
+assert.deepEqual([rate,nIdle,nWelcome,nRoom],[fps,2152,240,duration*fps]);
+const start = arms(rig,0,0,0).slice();
+const mixed = arms(rig,1.52,164.23,.46).slice();
+arms(rig,0,0,0,1.2);
+assert.deepEqual(arms(rig,1.52,164.23,.46),mixed,'seeking mid-transition is deterministic');
+assert.deepEqual(arms(rig,nIdle/fps,0,0),start,'idle wraps exactly');
+
+function inspect(palette,side) {
+  assert.ok(palette.every(Number.isFinite));
+  for (let j=0; j<3; j++) {
+    const pivot = joints[side][j], k = 1+side+2*j;
+    assert.ok(distance(point(palette,k,pivot),point(palette,k+2,pivot))<.001,'attached pivot');
+  }
+  const palm = point(palette,7+side,[side ? -220 : 220,-824,-24]);
+  const shoulder = point(palette,1+side,joints[side][0]);
+  assert.ok(shoulder[1]-palm[1]>480 && Math.abs(shoulder[2]-palm[2])<125,'hand hangs below arm');
+  return palm;
+}
+for (const [clip,length] of [['idle',nIdle],['welcome',nWelcome],['room',nRoom]]) {
+  const paths = [[],[]];
+  for (let i=0; i<length; i++) {
+    const t = i/fps;
+    input[12] = clip==='welcome' ? 1 : 0;
+    input[13] = i;
+    if (clip==='idle') idle(t,guide,input,false);
+    if (clip==='room') roomPose(t,input,track,guide);
+    avatar_update(1/fps);
+    const m = arms(rig,t,i,input[12],clip==='room' ? t : null);
+    for (const [side,path] of paths.entries()) path.push(inspect(m,side));
+  }
+  for (const path of paths) {
+    if (clip==='idle') path.push(path[0]);
+    const lateral = path.map(p=>p[0]);
+    if (clip!=='room') assert.ok(Math.max(...lateral)-Math.min(...lateral)>12,'free lateral swing');
+    assert.ok(path.slice(1).every((p,i)=>distance(p,path[i])<24),'continuous hand motion in '+clip);
+  }
+}
+console.log('Standing mesh, joins, floor, orbit and bilateral arm motion passed for',nIdle+nWelcome+nRoom,'frames');

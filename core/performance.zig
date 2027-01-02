@@ -434,7 +434,7 @@ pub const Take = struct {
     neck: []align(1) const Binding,
     opening: [4]Affine,
     hair: Affine = .{},
-    body_pose: [5][16]f32 = undefined,
+    body_pose: [3][16]f32 = undefined,
 
     fn matrix(bone: Affine) [16]f32 {
         var result: [16]f32 = @splat(0);
@@ -445,24 +445,13 @@ pub const Take = struct {
         return result;
     }
 
-    // Chest and shoulder frames come directly from the portrait. The source
-    // tracks end at the upper arm. Constrain the continuation against the
-    // fitted hip so an inward shrug cannot pull a hand through the shorts.
+    // The standing rig shares the exact upper-arm frames of the portrait.
+    // The elbow and wrist rotations are sampled independently in arms.js.
     fn saveBodyPose(self: *Take, chest: Affine, arms: ArmKey) void {
         self.body_pose[0] = matrix(chest);
         for (arms, self.motion.pivots, 0..) |q, pivot, i| {
-            const side: f32 = if (i == 0) 1 else -1;
             const arm = chest.after(joint(.{ .q = q, .position = pivot }, pivot));
             self.body_pose[1 + i] = matrix(arm);
-            const upper = arm.apply(.{ side * 165 - 1, -320, -118 });
-            const wrist = arm.apply(.{ side * 216 - 1, -710, -47 });
-            const radius = 226 - 38 * BakedMotion.fade((wrist[2] + 58) / 110);
-            const overlap = radius - side * (wrist[0] + 4.811);
-            // Smooth positive part with a 10 mm transition at contact.
-            const correction = 0.5 * (overlap + @sqrt(overlap * overlap + 100));
-            const angle = side * correction / @max(300, upper[1] - wrist[1]);
-            const swing = Affine.euler(0, 0, angle).carrying(upper, upper);
-            self.body_pose[3 + i] = matrix(swing.after(arm));
         }
     }
 

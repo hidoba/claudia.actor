@@ -166,7 +166,7 @@ def pack(work, assets):
     records, triangles, ranges = [], [], []
     total = 0
 
-    def append(material,points,norm,attrs,faces,arm=0,hem=0):
+    def append(material,points,norm,attrs,faces,arm=0,detail=0):
         nonlocal total
         size = len(points)
         v = np.zeros((size,16),np.uint8)
@@ -179,7 +179,7 @@ def pack(work, assets):
         assert np.max(abs(encoded))<32768, (material,attrs.min(),attrs.max())
         v[:,10:14].view('<i2')[:] = encoded
         v[:,14] = material
-        v[:,15] = hem
+        v[:,15] = detail
         records.append(v)
         ix = np.where(faces<0,BASE,BASE+total)+faces
         assert ix.min()>=0 and ix.max()<BASE+total+size
@@ -201,12 +201,18 @@ def pack(work, assets):
     dest[seam] = np.arange(len(seam))+24414-BASE
     ids = np.flatnonzero(use)
     bones = np.array(rig['control'])[controls[ids,8:12].astype(int)]
-    # Collapse the distal joints onto each arm for the two portrait takes.
-    arm = (controls[ids,12:16]*((bones>=9)&(bones<=55)&(bones!=32))).sum(1)
-    append(0,p[ids],n[ids],features[ids,:2],dest[faces[~keep]],arm)
+    # Keep the GNM arm chain, including twist influences. Each point blends
+    # adjacent links. The hand carries its finger rest pose as a single joint.
+    weights = controls[ids,12:16]
+    chain = np.where(bones>=33,bones-24,bones)
+    weight = weights*((bones>=9)&(bones<=55)&(bones!=32))
+    arm = weight.sum(1)
+    bend = (weight*np.where(chain==10,128,np.where(chain>=11,255,0))).sum(1)
+    bend = np.rint(bend/np.maximum(arm,1e-8)).clip(0,255)
+    append(0,p[ids],n[ids],features[ids,:2],dest[faces[~keep]],arm,bend)
     for i,name in enumerate(('Knit','Binding')):
         xyz,normal,ix,hem=complete_top(work,name,parts[6+i],32267+23636*i,p[32334:105571])
-        append(1+i,xyz,normal,xyz[:,:2],ix,hem=hem)
+        append(1+i,xyz,normal,xyz[:,:2],ix,detail=hem)
     # The shorts, socks and trainers keep the studio materials.
     start=0
     for i,(_,a,size,ic) in enumerate(rig['parts']):
@@ -219,7 +225,7 @@ def pack(work, assets):
     # Delta-coded indices and grouped byte planes keep the packet compact.
     v = np.vstack(records)
     ix = np.vstack(triangles).ravel()
-    header=struct.pack('<4s3I9I',b'BDY1',BASE,total,len(ix),*ranges)
+    header=struct.pack('<4s3I9I',b'BDY2',BASE,total,len(ix),*ranges)
     packet = header+v.T.tobytes()+np.diff(ix,prepend=0).astype('<i4').view('u1').reshape(-1,4).T.tobytes()
     data = gzip.compress(packet,compresslevel=7,mtime=0)
     (HERE/'body.bin').write_bytes(data)

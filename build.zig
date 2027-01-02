@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
         wasm.root_module.addOptions("studio_options", options);
     }
     const site = b.addWriteFiles();
+    const swing = if (room) armTracks(b, wasm.getEmittedBin()) else null;
     _ = site.addCopyFile(wasm.getEmittedBin(), "avatar.wasm");
     _ = site.addCopyFile(b.path("studio/settings.js"), "settings.js");
     if (claudia) {
@@ -49,8 +50,9 @@ pub fn build(b: *std.Build) void {
         _ = site.addCopyFile(b.path("studio/stream.js"), "stream.js");
     }
     if (room) {
+        _ = site.addCopyFile(swing.?, "swing.bin");
         _ = site.addCopyFile(b.path("studio/shaders/body.wgsl"), "shaders/body.wgsl");
-        for ([_][]const u8{ "body.js", "body.bin", "warning-room.png", "warning-light.bin", "warning.wav", "warning.js", "warning-track.js" }) |file| {
+        for ([_][]const u8{ "arms.js", "body.js", "body.bin", "warning-room.png", "warning-light.bin", "warning.wav", "warning.js", "warning-track.js" }) |file| {
             _ = site.addCopyFile(b.path(b.fmt("studio/{s}", .{file})), file);
         }
     }
@@ -92,6 +94,7 @@ pub fn build(b: *std.Build) void {
     if (room) {
         const standing = b.addSystemCommand(&.{ "node", "studio/check_body.mjs" });
         standing.addFileArg(wasm.getEmittedBin());
+        standing.addFileArg(swing.?);
         test_step.dependOn(&standing.step);
     }
     if (claudia) {
@@ -119,6 +122,16 @@ pub fn build(b: *std.Build) void {
         }) });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }
+}
+
+fn armTracks(b: *std.Build, wasm: std.Build.LazyPath) std.Build.LazyPath {
+    const bake = b.addSystemCommand(&.{"node"});
+    bake.addFileArg(b.path("studio/pack-arms.mjs"));
+    bake.addFileArg(wasm);
+    for ([_][]const u8{ "arms.js", "expressions.bin", "idle.js", "warning.js", "warning-track.js", "lens.js" }) |file| {
+        bake.addFileInput(b.path(b.fmt("studio/{s}", .{file})));
+    }
+    return bake.addOutputFileArg("swing.bin");
 }
 
 fn packet(b: *std.Build, name: []const u8) std.Build.LazyPath {

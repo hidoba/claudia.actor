@@ -66,7 +66,7 @@ The live player starts at **100%** hair density. If playback stays below 15 FPS,
 ## How the portrait moves
 
 - **Performance.** The offline tools combine GNM expression controls, MediaPipe landmarks, and manual corrections. The resulting 2,152 samples form an 89.67-second loop. The browser interpolates between poses at display time.
-- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. The arms follow the shoulders, the torso bends at the waist, and the feet stay planted. Welcome uses a fixed studio camera. My room follows a recorded camera path. You can orbit in either sequence. Both recordings use the audio clock to keep the lips in sync.
+- **Rig.** The torso, clavicles, neck, and head carry the lean and shoulder motion. The torso bends at the waist and the feet stay planted. The elbows and wrists swing independently under gravity, driven by the recorded shoulder motion. Welcome uses a fixed studio camera. My room follows a recorded camera path. You can orbit in either sequence. Both recordings use the audio clock to keep the lips in sync.
 - **Hair.** A two-link solver drives groups of strands. The bob responds to gravity while the roots and star clip follow the skull.
 - **Light and focus.** Side lights come up in sequence before the front studio light settles. The opening lasts 1.48 seconds and respects your device’s reduced motion setting. Focus follows the nearer eye with a short delay. The hair and skin layers are filtered separately so fine strands can fall out of focus.
 

@@ -286,7 +286,7 @@ async function createRenderer(device) {
   const { memory, avatar_buffer, avatar_buffer_len } = core;
   const body = await standing;
   if (body && (body.base*24 !== avatar_buffer_len(VERTICES) || body.base*16 !== avatar_buffer_len(STATICS) ||
-      avatar_buffer_len(11) !== 5*64)) throw Error('Body and portrait versions differ');
+      avatar_buffer_len(11) !== 3*64)) throw Error('Body and portrait versions differ');
   const extra = body ? [0,body.count*24,body.count*16,body.indexBytes] : [];
   const buffer = (kind, usage) => device.createBuffer({
     size: avatar_buffer_len(kind) + (extra[kind] ?? 0), usage: usage | GPUBufferUsage.COPY_DST,
@@ -413,7 +413,7 @@ async function createRenderer(device) {
   const shadows = opaque.map(part => ({ ...part, pipeline: shadowPipeline }));
   const portraitParts = opaque.length;
   const poseBody = body?.connect(vertices,statics,indices,avatar_buffer_len(INDICES),
-    new Float32Array(memory.buffer,avatar_buffer(11),5*16),materials,opaque,shadows,shadowPipeline);
+    new Float32Array(memory.buffer,avatar_buffer(11),3*16),materials,opaque,shadows,shadowPipeline);
   const drawParts = (pass, parts) => {
     for (let i = 0; i < parts.length; i++) {
       pass.setPipeline(parts[i].pipeline);
@@ -641,7 +641,7 @@ async function createRenderer(device) {
     const encoder = device.createCommandEncoder();
     // Skip the hidden geometry at portrait distance and in the directed room.
     const wide = input[4] < .93 || Math.abs(input[3]) > .12 || input[input.length-1] < -.02;
-    poseBody?.(encoder,wide && !plate && !movement.macro,refresh);
+    poseBody?.(encoder,wide && !plate && !movement.macro,refresh,idleTime,input[13],input[12],movement.macro?.time);
     if (refresh) poseFibres?.(encoder);
     groom?.light(encoder);
     if (faceSize) faceShadows(encoder, !!movement.macro && !plate);

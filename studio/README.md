@@ -157,7 +157,9 @@ python3 studio/pack_collar.py "$FITTED_BODY" "$BASE"
 
 The default close-up uses the original portrait camera. Scroll or pinch out in Welcome, or open [the full figure](https://claudia.actor/?zoom=0.18). The camera moves back and lowers its orbit centre toward the waist. The floor is at the fitted sole height. The player reserves space for the transport when framing the full figure. My room keeps its own camera.
 
-The body packet extends the existing skin and tank top at their open edges. The live chest and upper-arm transforms drive the extension in WebGPU. The recordings cover the upper body, so the hips and feet stay planted and the arms have a clearance constraint at the hips. The renderer skips the additional draw calls in the initial close-up.
+The body packet extends the existing skin and tank top at their open edges. WebGPU uses the live chest and shoulder transforms and the fitted GNM elbow and wrist weights. The hips and feet stay planted. The renderer skips the additional draw calls in the initial close-up.
+
+The recordings do not track hands. During the build, `pack-arms.mjs` samples the recorded shoulder movement, including the idle transitions, and simulates each arm as three damped links under gravity. The hands swing closer together once they clear the thighs. The fingers keep their relaxed rest pose. The browser samples `swing.bin` with the same clocks and transition weights as the face, so pausing, seeking and changing the frame rate preserve the pose.
 
 To repack after a fit change, use NumPy and SciPy with the local calibration exports and fitted body assets. The public build uses the finished packet directly.
 

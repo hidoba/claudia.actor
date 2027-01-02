@@ -24,7 +24,7 @@ async function asset(file) {
 }
 
 for (const name of ['avatar.wasm', 'idle.bin', 'performance.wav',
-  'body.js', 'body.bin', 'warning.js', 'warning-track.js', 'warning.wav', 'warning-room.png', 'warning-light.bin',
+  'arms.js', 'swing.bin', 'body.js', 'body.bin', 'warning.js', 'warning-track.js', 'warning.wav', 'warning-room.png', 'warning-light.bin',
   'avatar.js', 'worker.js', 'panel.js', 'settings.js', 'compile.js', 'groom.js', 'hair-dynamics.js',
   'packets.js', 'idle.js', 'performance.js', 'stream.js', 'lens.js', 'motion.js', 'portrait.js']) await asset(name);
 // Fail the build on a missing runtime dependency. Don't copy any extra

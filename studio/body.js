@@ -1,3 +1,5 @@
+import {createArms} from './arms.js';
+
 // The fitted mesh extends the existing portrait streams. Triangles across
 // each join refer directly to the live vertices on the other side.
 export async function decodeBody(blob) {
@@ -5,7 +7,7 @@ export async function decodeBody(blob) {
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   const [magic,base,count,length,...ranges] = new Uint32Array(bytes.buffer,0,13);
   const start = 52+16*count;
-  if (magic !== 0x31594442 || start+4*length !== bytes.length ||
+  if (magic !== 0x32594442 || start+4*length !== bytes.length ||
       ranges.some(n => n%3) || ranges.reduce((a,b)=>a+b,0) !== length) throw Error('Invalid body packet');
   const data = new Uint8Array(count*16);
   for (let k=0; k<16; k++) {
@@ -33,7 +35,8 @@ export async function decodeBody(blob) {
 }
 
 export async function loadBody(device,load) {
-  const [mesh,code] = await Promise.all([
+  const [swing,mesh,code] = await Promise.all([
+    load('swing.bin').then(b=>b.arrayBuffer()).then(createArms),
     load('body.bin').then(decodeBody),load('shaders/body.wgsl').then(b=>b.text()),
   ]);
   const {base,count,ranges,data,statics,indices} = mesh;
@@ -42,7 +45,7 @@ export async function loadBody(device,load) {
     compute:{module:device.createShaderModule({code}),entryPoint:'standing',constants:{BASE:base}},
   });
   const rest = device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-  const pose = device.createBuffer({size:5*64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const pose = device.createBuffer({size:9*64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const {queue} = device;
   queue.writeBuffer(rest,0,data);
   return {
@@ -61,7 +64,7 @@ export async function loadBody(device,load) {
       }
       const depth = parts.map(p=>({...p,pipeline:shadowPipeline}));
       let active = false;
-      return (encoder,visible,refresh) => {
+      return (encoder,visible,refresh,idleTime,playhead,amount,roomTime) => {
         if (active !== visible) {
           if (visible) {
             opaque.push(...parts);
@@ -74,7 +77,7 @@ export async function loadBody(device,load) {
           refresh = true;
         }
         if (!active || !refresh) return;
-        queue.writeBuffer(pose,0,rig);
+        queue.writeBuffer(pose,0,swing(rig,idleTime,playhead,amount,roomTime));
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);
         pass.setBindGroup(0,group);
